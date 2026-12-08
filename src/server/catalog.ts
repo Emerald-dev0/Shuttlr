@@ -53,3 +53,15 @@ export const support = {
     return state.support.map((r) => ({ ...r }))
   },
 }
+
+
+export const directory = {
+  /** Authoritative username check used by profile setup. */
+  async checkUsername(username: string, exceptUserId?: string): Promise<'available' | 'taken'> {
+    await simulate()
+    const value = username.trim().toLowerCase()
+    const state = await loadServerState()
+    const taken = state.riders.some((u) => u.username === value && u.id !== exceptUserId)
+    return taken ? 'taken' : 'available'
+  },
+}
