@@ -11,6 +11,12 @@ const VerifyPhone = lazy(() => import('@/features/auth/VerifyPhone'))
 const ProfileSetup = lazy(() => import('@/features/auth/ProfileSetup'))
 const WelcomeAboard = lazy(() => import('@/features/auth/WelcomeAboard'))
 const ForgotPassword = lazy(() => import('@/features/auth/ForgotPassword'))
+const AccountFrozen = lazy(() =>
+  import('@/features/rider/support/AccountSafety').then((m) => ({ default: m.AccountFrozen })),
+)
+const RiderApp = lazy(() => import('@/features/rider/RiderApp'))
+const DriverApp = lazy(() => import('@/features/driver/DriverApp'))
+const AdminApp = lazy(() => import('@/features/admin/AdminApp'))
 
 /** Deep links from notification taps land here. */
 function NotificationDeepLinks() {
@@ -39,6 +45,7 @@ export function App() {
           <Route path="/signup" element={<Signup />} />
           <Route path="/login" element={<Login />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/account-frozen" element={<AccountFrozen />} />
           <Route
             path="/verify-phone"
             element={
@@ -68,31 +75,25 @@ export function App() {
             path="/app/*"
             element={
               <RequireRole role="rider">
-                <div className="flex min-h-[100dvh] items-center justify-center bg-cream">
-                  <p className="text-caption">Rider experience loads in the next phase…</p>
-                </div>
+                <RiderApp />
               </RequireRole>
             }
           />
-          {/* Driver app (Phase 6) */}
+          {/* Driver app */}
           <Route
             path="/driver/*"
             element={
               <RequireRole role="driver">
-                <div className="flex min-h-[100dvh] items-center justify-center bg-cream">
-                  <p className="text-caption">Driver experience loads in the next phase…</p>
-                </div>
+                <DriverApp />
               </RequireRole>
             }
           />
-          {/* Admin console (Phase 9) */}
+          {/* Admin console */}
           <Route
             path="/admin/*"
             element={
               <RequireRole role="admin">
-                <div className="flex min-h-[100dvh] items-center justify-center bg-cream">
-                  <p className="text-caption">Admin console loads in the next phase…</p>
-                </div>
+                <AdminApp />
               </RequireRole>
             }
           />

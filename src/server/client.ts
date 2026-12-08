@@ -368,6 +368,12 @@ export const wallet = {
     })
   },
 
+  async fareConfig(): Promise<FareConfig> {
+    await simulate()
+    const state = await loadServerState()
+    return { ...state.fareConfig }
+  },
+
   async pendingTopUps(_userId: string): Promise<PaymentIntent[]> {
     await simulate()
     const state = await loadServerState()
