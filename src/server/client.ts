@@ -4,7 +4,7 @@
  */
 
 import { loadServerState, mutateServer, persistServerState, verifyPassword } from './db'
-import { issueCredential, verifyCredential, type VerificationResult } from './crypto'
+import { issueCredential, serializeCredential, verifyCredential, type VerificationResult } from './crypto'
 import { checkMockSettlement, type ConfirmResult } from '@/services/novac'
 import {
   ApiError,
@@ -792,10 +792,6 @@ export const drivers = {
         : { outcome: 'invalid', message: 'This QR is not a valid Shuttlr credential' }
     }
     const payload = result.payload
-    if (payload.scope === 'offline') {
-      // Offline credentials are redeemed offline; route them to the offline path.
-      return { outcome: 'invalid', message: 'Offline credential — verify with the offline scanner' }
-    }
     return mutateServer(async (state) => {
       const ticket = state.tickets.find((t) => t.id === payload.tid)
       if (!ticket) return { outcome: 'invalid' as const, message: 'Unknown ticket' }
@@ -867,6 +863,51 @@ export const drivers = {
         message: 'Board',
         passengers: ticket.passengers,
       }
+    })
+  },
+
+  /**
+   * DEMO FIXTURE — issues a synthetic test ticket for the scanner preview
+   * buttons. Creates no wallet debits, notifies no one, and is clearly
+   * named as a preview. `markUsed` plants an already-consumed ticket so
+   * the "already used" outcome can be previewed deterministically.
+   */
+  async issuePreviewCredential(markUsed = false): Promise<{ qr: string; ticketId: string }> {
+    await simulate()
+    return mutateServer(async (state) => {
+      const issuedAt = Date.now()
+      const ticketId = newId('prv')
+      const route = state.routes.find((r) => r.status === 'active') ?? state.routes[0]
+      const credential = await issueCredential({
+        tid: ticketId,
+        sub: 'preview-rider',
+        rid: route.id,
+        from: route.from,
+        to: route.to,
+        pax: 1 + Math.floor(Math.random() * 3),
+        scope: 'online',
+        ttlMs: 15 * 60_000,
+      })
+      const ticket: IssuedTicket = {
+        id: ticketId,
+        credential,
+        routeId: route.id,
+        routeLabel: route.label,
+        from: route.from,
+        to: route.to,
+        passengers: credential.payload.pax,
+        fareEach: route.fare,
+        amount: route.fare * credential.payload.pax,
+        state: markUsed ? 'used' : 'active',
+        source: 'ride',
+        riderId: 'preview-rider',
+        riderName: 'Preview Rider',
+        issuedAt,
+        expiresAt: credential.payload.exp,
+        usedAt: markUsed ? issuedAt : undefined,
+      }
+      state.tickets.unshift(ticket)
+      return { qr: serializeCredential(credential), ticketId }
     })
   },
 

@@ -15,6 +15,8 @@ const AccountFrozen = lazy(() =>
   import('@/features/rider/support/AccountSafety').then((m) => ({ default: m.AccountFrozen })),
 )
 const RiderApp = lazy(() => import('@/features/rider/RiderApp'))
+const RegisterDriver = lazy(() => import('@/features/driver/RegisterDriver'))
+const PendingVerification = lazy(() => import('@/features/driver/PendingVerification'))
 const DriverApp = lazy(() => import('@/features/driver/DriverApp'))
 const AdminApp = lazy(() => import('@/features/admin/AdminApp'))
 
@@ -79,6 +81,9 @@ export function App() {
               </RequireRole>
             }
           />
+          {/* Driver application — public */}
+          <Route path="/driver/register" element={<RegisterDriver />} />
+          <Route path="/driver/pending" element={<PendingVerification />} />
           {/* Driver app */}
           <Route
             path="/driver/*"

@@ -66,6 +66,7 @@
   --animate-slide-up: slide-up 0.36s var(--ease-out-quint);
   --animate-scale-in: scale-in 0.28s var(--ease-out-quint);
   --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-scanline: scanline 2.4s var(--ease-out-quint, ease-in-out) infinite;
 }
 
 @keyframes fade-in {
@@ -94,6 +95,23 @@
   to {
     opacity: 1;
     transform: scale(1);
+  }
+}
+@keyframes scanline {
+  0%,
+  100% {
+    top: 8%;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  48% {
+    top: 88%;
+    opacity: 1;
+  }
+  60% {
+    opacity: 0;
   }
 }
 @keyframes shimmer {
