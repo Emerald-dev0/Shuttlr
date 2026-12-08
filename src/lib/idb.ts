@@ -216,6 +216,13 @@ export async function getQueueSize(): Promise<number> {
   return db.count('actions')
 }
 
+/** Count of queued offline boarding scans only — excludes payment confirms. */
+export async function getRedeemQueueSize(): Promise<number> {
+  const db = await getDb()
+  const all = await db.getAll('actions')
+  return all.filter((a) => a.payload.kind === 'redeem-offline').length
+}
+
 /* ------------------------------ offline scans ------------------------------ */
 
 export async function recordOfflineScan(scan: OfflineScan): Promise<void> {

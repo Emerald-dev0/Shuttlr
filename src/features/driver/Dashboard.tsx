@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useSession } from '@/state/session'
 import { drivers, type DriverDashboard } from '@/server/client'
-import { getQueueSize } from '@/lib/idb'
+import { getRedeemQueueSize } from '@/lib/idb'
 import { useConnectivity } from '@/lib/connectivity'
 import { LogoLockup } from '@/components/brand/Logo'
 import { Icon } from '@/components/ui/Icon'
@@ -31,7 +31,7 @@ export function Dashboard() {
     let cancelled = false
     void (async () => {
       try {
-        const [d, q] = await Promise.all([drivers.dashboard(driver.id), getQueueSize().catch(() => 0)])
+        const [d, q] = await Promise.all([drivers.dashboard(driver.id), getRedeemQueueSize().catch(() => 0)])
         if (cancelled) return
         setDashboard(d)
         setQueue(q)

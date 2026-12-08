@@ -7,7 +7,7 @@ import { useConnectivity } from '@/lib/connectivity'
 import {
   enqueueAction,
   getLocallyConsumedIds,
-  getQueueSize,
+  getRedeemQueueSize,
   recordOfflineScan,
 } from '@/lib/idb'
 import { Icon } from '@/components/ui/Icon'
@@ -71,7 +71,7 @@ export function Scan() {
 
   /* ---------- queue count ---------- */
   const refreshQueue = useCallback(() => {
-    getQueueSize().then(setQueue).catch(() => setQueue(0))
+    getRedeemQueueSize().then(setQueue).catch(() => setQueue(0))
   }, [])
   useEffect(() => {
     refreshQueue()
