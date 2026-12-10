@@ -61,8 +61,23 @@ function b64UrlToBytes(b64url: string): Uint8Array<ArrayBuffer> {
   return bytes
 }
 
+/**
+ * Canonical JSON (sorted keys, recursive): the signed bytes must be
+ * reproducible by any client re-serializing a parsed payload — databases
+ * (jsonb) and object stores do not preserve key order, so plain
+ * JSON.stringify order is not a wire format. Keep in sync with
+ * src/server/crypto.ts (browser serializer).
+ */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  const obj = value as Record<string, unknown>
+  const keys = Object.keys(obj).sort()
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`
+}
+
 function encodeJsonB64Url(value: unknown): string {
-  return bytesToB64Url(new TextEncoder().encode(JSON.stringify(value)))
+  return bytesToB64Url(new TextEncoder().encode(canonicalJson(value)))
 }
 
 export function decodeJsonB64Url<T>(b64url: string): T {

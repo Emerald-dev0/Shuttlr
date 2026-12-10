@@ -508,7 +508,12 @@ notify. `INSUFFICIENT` on shortfall. No Novac involvement (internal transfer, as
 
 **Format change (do it now, before any real QR exists):** payload gains `kid` and `version` bumps
 to `2`; verifiers reject unknown versions. Serialized form is unchanged:
-`base64url(JSON payload) + "." + base64url(ECDSA-P256-SHA256 signature)`.
+`base64url(JSON payload) + "." + base64url(ECDSA-P256-SHA256 signature)` — with one refinement
+found by the Phase 5 smoke test: the payload JSON is **canonical (sorted keys)** before signing,
+because Postgres `jsonb` (where the payload is stored) does not preserve key order, so a client
+re-serializing a stored payload with plain `JSON.stringify` would sign-verify against different
+bytes. The Edge signer (`_shared/crypto.ts`) and the browser serializer (`src/server/crypto.ts`)
+share the canonical encoder; verifiers check the signature over the presented bytes as-is.
 
 ```ts
 interface TicketCredentialV2 {           // version: 2
