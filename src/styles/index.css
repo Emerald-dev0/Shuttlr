@@ -1,0 +1,283 @@
+@import 'tailwindcss';
+
+/*
+ * SHUTTLR DESIGN TOKENS
+ * Palette follows the uploaded Shuttlr onboarding style guide:
+ *   Shuttle yellow #F7B500 · Ink black #111111 · Warm off-white #FAF7F0
+ *   Apricot #F2AA79 (illustration only) · Success green #1F9D55 (confirmations only)
+ * Everything is tokenised — swapping brand direction only touches this block.
+ */
+@theme {
+  /* Brand */
+  --color-brand: #f7b500;
+  --color-brand-deep: #e0a200;
+  --color-brand-soft: #fff4d4;
+  --color-brand-line: #f0d88a;
+
+  /* Ink & surfaces */
+  --color-ink: #111111;
+  --color-ink-hover: #2a2a2a;
+  --color-cream: #faf7f0;
+  --color-cream-deep: #f2ede2;
+  --color-surface: #ffffff;
+  --color-surface-dim: #fbf9f4;
+
+  /* Text */
+  --color-muted: #6e6a61;
+  --color-faint: #9a9488;
+
+  /* Lines */
+  --color-line: #e9e3d7;
+  --color-line-white: #ececec;
+  --color-line-strong: #d8d1c1;
+
+  /* Semantic */
+  --color-success: #1f9d55;
+  --color-success-soft: #e4f4ea;
+  --color-success-ink: #14713e;
+  --color-danger: #c2402a;
+  --color-danger-soft: #fae7df;
+  --color-danger-ink: #9a2e1b;
+  --color-apricot: #f2aa79;
+  --color-apricot-soft: #fdeee3;
+  --color-apricot-ink: #a35a2b;
+  --color-info: #3d5a80;
+  --color-info-soft: #e9eef5;
+
+  /* Typography */
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: 'Plus Jakarta Sans Variable', 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+
+  /* Radius */
+  --radius-card: 18px;
+  --radius-lg: 14px;
+  --radius-md: 12px;
+  --radius-sm: 10px;
+  --radius-xs: 8px;
+
+  /* Shadows — soft, warm, restrained */
+  --shadow-card: 0 1px 2px rgba(17, 17, 17, 0.04), 0 10px 30px -14px rgba(17, 17, 17, 0.1);
+  --shadow-pop: 0 2px 6px rgba(17, 17, 17, 0.06), 0 24px 60px -20px rgba(17, 17, 17, 0.22);
+  --shadow-float: 0 -10px 40px -12px rgba(17, 17, 17, 0.18);
+
+  /* Motion */
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-fade-in: fade-in 0.32s var(--ease-out-quint);
+  --animate-slide-up: slide-up 0.36s var(--ease-out-quint);
+  --animate-scale-in: scale-in 0.28s var(--ease-out-quint);
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-scanline: scanline 2.4s var(--ease-out-quint, ease-in-out) infinite;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes scanline {
+  0%,
+  100% {
+    top: 8%;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  48% {
+    top: 88%;
+    opacity: 1;
+  }
+  60% {
+    opacity: 0;
+  }
+}
+@keyframes shimmer {
+  from {
+    background-position: -200% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+
+@layer base {
+  /* v3-style default border colour so bare `border` utilities read as hairlines */
+  *,
+  ::after,
+  ::before {
+    border-color: var(--color-line);
+  }
+
+  html {
+    -webkit-tap-highlight-color: transparent;
+    text-size-adjust: 100%;
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100%;
+    background-color: var(--color-cream);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 17px;
+    line-height: 1.47;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overscroll-behavior-y: none;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--color-brand);
+    color: var(--color-ink);
+  }
+}
+
+@layer utilities {
+  /* Safe-area helpers for installed PWAs */
+  .pt-safe {
+    padding-top: max(0.75rem, env(safe-area-inset-top));
+  }
+  .pb-safe {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+  .pb-safe-nav {
+    padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+  }
+  .h-safe-top {
+    height: env(safe-area-inset-top);
+  }
+
+  /* Type roles from the style guide: display / h1 / body / label / caption */
+  .text-display {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: clamp(2.125rem, 1.55rem + 2.4vw, 3rem);
+    line-height: 1.04;
+    letter-spacing: -0.03em;
+  }
+  .text-h1 {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: clamp(1.75rem, 1.4rem + 1.4vw, 2.25rem);
+    line-height: 1.1;
+    letter-spacing: -0.025em;
+  }
+  .text-h2 {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: clamp(1.25rem, 1.1rem + 0.5vw, 1.5rem);
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+  }
+  .text-h3 {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 1.125rem;
+    line-height: 1.3;
+    letter-spacing: -0.015em;
+  }
+  .text-body {
+    font-size: 1.0625rem;
+    line-height: 1.47;
+  }
+  .text-label {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .text-caption {
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--color-muted);
+  }
+  .text-micro {
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  /* Numerals that line up in stats and wallets */
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .skeleton {
+    background: linear-gradient(
+      90deg,
+      var(--color-cream-deep) 25%,
+      #eae4d8 37%,
+      var(--color-cream-deep) 63%
+    );
+    background-size: 200% 100%;
+    animation: var(--animate-shimmer);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,64 @@
+/* Onboarding motion — restrained, transform/opacity only, reduced-motion safe */
+
+@keyframes ob-scan {
+  0% { transform: translateY(0); opacity: 0.9; }
+  50% { opacity: 1; }
+  100% { transform: translateY(118px); opacity: 0.9; }
+}
+@keyframes ob-bob {
+  from { transform: translateY(0); }
+  to { transform: translateY(-7px); }
+}
+@keyframes ob-present {
+  from { transform: translateX(-4px); }
+  to { transform: translateX(3px); }
+}
+@keyframes ob-pop {
+  0% { transform: scale(0.4); opacity: 0; }
+  60% { transform: scale(1.14); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes ob-signal {
+  0%, 100% { transform: translate(62px, 178px) rotate(0deg); }
+  50% { transform: translate(62px, 178px) rotate(-4deg); }
+}
+
+.ob-scanline {
+  animation: ob-scan 2.6s cubic-bezier(0.45, 0, 0.25, 1) infinite alternate;
+}
+.ob-bus {
+  animation: ob-bob 3.4s ease-in-out infinite alternate;
+}
+.ob-ticket {
+  animation: ob-bob 3s ease-in-out infinite alternate 0.35s;
+}
+.ob-present {
+  animation: ob-present 2.8s ease-in-out infinite alternate;
+}
+.ob-verified {
+  transform-origin: center;
+  animation: ob-pop 0.55s cubic-bezier(0.22, 1.4, 0.36, 1) 0.25s both;
+}
+.ob-signal {
+  animation: ob-signal 3.2s ease-in-out infinite alternate;
+}
+.ob-off-ticket {
+  animation: ob-bob 3.6s ease-in-out infinite alternate 0.2s;
+}
+
+.ob-track {
+  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ob-scanline,
+  .ob-bus,
+  .ob-ticket,
+  .ob-present,
+  .ob-verified,
+  .ob-signal,
+  .ob-off-ticket,
+  .ob-track {
+    animation: none !important;
+    transition: none !important;
+  }
+}
