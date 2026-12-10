@@ -170,7 +170,7 @@ imports at deploy time. Backend artefacts live alongside the frontend:
 supabase/
   config.jsonc                # project config: auth settings, per-function verify_jwt
   migrations/                 # timestamped SQL: tables, RLS, helpers, RPCs, views, cron
-  seed.sql                    # reference data only (routes, fares) — applied manually to the linked project, never prod
+                              # reference data (routes, fares, buses) ships as an idempotent migration — see §6.4
   functions/
     _shared/                  # crypto.ts (ported from src/server/crypto.ts, +kid), novac.ts
                               #   adapter, auth.ts (JWT → profile resolution), errors.ts
@@ -278,10 +278,11 @@ and one function per write operation / admin aggregate).
 
 Two layers, deliberately separate:
 
-- **`supabase/seed.sql`**: reference data only — routes, fare config/rules, buses. There is no
-  local stack to auto-apply it, so it is applied explicitly to the linked dev/staging project
-  (`psql` against the direct connection, or pasted into the SQL editor) and **never** to prod
-  (prod gets the same reference data via its first migration instead). Contains no credentials.
+- **Reference data as migration**: routes, fare config/rules, and buses ship in an idempotent
+  migration (`20261210151500_reference_seed.sql`, `ON CONFLICT DO NOTHING`) because the
+  hosted-only workflow has no `db reset` seed step — the same migration seeds dev, staging,
+  and prod identically. Contains no credentials. (Bus→driver assignments are demo-account
+  data and are set by the script below, not the migration.)
 - **`scripts/seed-demo.mjs`** (dev/staging projects only, service-role key from env, never CI-prod):
   creates the Auth users for demo accounts (`adaeze@…`, drivers by phone, `ops@shuttlr.ng`,
   password `demo1234`) and their profile/wallet rows, mirroring `src/server/seed.ts` shapes.
