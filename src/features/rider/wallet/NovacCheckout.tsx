@@ -32,6 +32,8 @@ export function NovacCheckout() {
   const amount = Number(searchParams.get('amount')) || 0
 
   const [reference, setReference] = useState<string | null>(null)
+  const [gatewayReference, setGatewayReference] = useState<string | null>(null)
+  const isSupabaseMode = import.meta.env.VITE_API_MODE === 'supabase'
   const [phase, setPhase] = useState<'idle' | 'processing' | 'error'>('idle')
   const [error, setError] = useState<string | null>(null)
 
@@ -45,6 +47,9 @@ export function NovacCheckout() {
       .then((list) => {
         const mine = list.find((p) => p.id === paymentId)
         setReference(mine?.reference ?? null)
+        setGatewayReference(
+          (mine as { gatewayReference?: string } | undefined)?.gatewayReference ?? null,
+        )
       })
       .catch(() => setReference(null))
   }, [paymentId, profile, navigate])
@@ -53,7 +58,12 @@ export function NovacCheckout() {
     if (!reference || !paymentId || !profile) return
     setPhase('processing')
     setError(null)
-    settleMockPayment(reference, outcome)
+    if (isSupabaseMode) {
+      // Staging mock gateway: settlement is persisted server-side (dev-settle).
+      await wallet.settleMockTopUp(gatewayReference ?? reference, outcome)
+    } else {
+      settleMockPayment(reference, outcome)
+    }
     // Wait for the mock bank settlement window, then confirm via the
     // trusted path — the only path that credits the wallet.
     const started = Date.now()

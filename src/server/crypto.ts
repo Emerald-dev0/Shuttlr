@@ -179,6 +179,72 @@ export async function verifyCredential(serializedQr: string): Promise<Verificati
   return { ok: true, payload }
 }
 
+/**
+ * Verify a server-signed (v2) credential against published public keys —
+ * used by the supabase transport's offline redemption. Mirrors
+ * supabase/functions/_shared/crypto.ts verifySerializedCredential.
+ */
+export interface ServerCredentialPayload {
+  version: number
+  kid?: string
+  tid: string
+  sub: string
+  rid: string
+  from: string
+  to: string
+  pax: number
+  scope: 'online' | 'offline'
+  iat: number
+  exp: number
+  nonce: string
+}
+
+export async function verifySerializedCredentialWithKeys(
+  serializedQr: string,
+  publicKeysByKid: Record<string, JsonWebKey>,
+): Promise<{
+  ok: boolean
+  reason?: 'bad-signature' | 'expired' | 'malformed' | 'unknown-kid'
+  payload?: ServerCredentialPayload
+}> {
+  const parts = serializedQr.split('.')
+  if (parts.length !== 2) return { ok: false, reason: 'malformed' }
+  const [payloadB64, signatureB64] = parts
+
+  let payload: ServerCredentialPayload
+  try {
+    payload = decodeJsonB64Url<ServerCredentialPayload>(payloadB64)
+  } catch {
+    return { ok: false, reason: 'malformed' }
+  }
+  if (payload.version !== 2) return { ok: false, reason: 'malformed' }
+
+  const publicKeyJwk = payload.kid ? publicKeysByKid[payload.kid] : undefined
+  if (!publicKeyJwk) return { ok: false, reason: 'unknown-kid', payload }
+
+  try {
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      publicKeyJwk,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['verify'],
+    )
+    const valid = await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      key,
+      b64UrlToBytes(signatureB64),
+      new TextEncoder().encode(payloadB64),
+    )
+    if (!valid) return { ok: false, reason: 'bad-signature' }
+  } catch {
+    return { ok: false, reason: 'bad-signature' }
+  }
+
+  if (payload.exp < Date.now()) return { ok: false, reason: 'expired', payload }
+  return { ok: true, payload }
+}
+
 export function serializeCredential(credential: SignedCredential): string {
   return `${encodeJsonB64Url(credential.payload)}.${credential.signature}`
 }

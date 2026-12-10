@@ -35,7 +35,7 @@ export function ForgotPassword() {
     setBusy(true)
     setError(null)
     try {
-      const res = await auth.requestOtp('email', identifier.trim())
+      const res = await auth.requestOtp('email', identifier.trim(), 'reset')
       setDemoCode(res.demoCode)
       setStep('code')
     } catch {
@@ -54,7 +54,7 @@ export function ForgotPassword() {
     setBusy(true)
     setError(null)
     try {
-      const ok = await auth.verifyOtp('email', identifier.trim(), code)
+      const ok = await auth.verifyOtp('email', identifier.trim(), code, 'reset')
       if (!ok) {
         setError('Incorrect code. Try again.')
         return

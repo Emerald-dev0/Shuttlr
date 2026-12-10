@@ -345,3 +345,42 @@ export interface SupportRequest {
   status: 'open' | 'in-review' | 'resolved'
   at: number
 }
+
+/* ------------------------------ Transport DTOs ------------------------------
+ * Extracted from the mock server modules so mock and supabase transports
+ * share one shape (plan §9.3). */
+
+export interface WalletSnapshot {
+  balance: number
+  tickets: number
+  currency: 'NGN'
+}
+
+export interface DriverDashboard {
+  driver: DriverProfile
+  bus?: Bus
+  routeLabel?: string
+  tripsToday: number
+  earningsToday: number
+  queueSize: number
+  historyCount: number
+}
+
+export interface OverviewSnapshot {
+  rides: number
+  revenue: number
+  activeVehicles: number
+  totalVehicles: number
+  flagged: number
+  pendingApplications: number
+  week: DailySeriesPoint[]
+  topRoutes: { label: string; rides: number }[]
+  needsAttention: {
+    item: string
+    reference: string
+    updated: string
+    status: string
+    nextStep: string
+    severity: 'warning' | 'info' | 'danger'
+  }[]
+}

@@ -37,6 +37,9 @@ function passRefFor(ticketId: string): string {
   return `SH-${ticketId.replace(/[^a-z0-9]/gi, '').slice(-4).toUpperCase()}`
 }
 
+/** Preview buttons issue synthetic demo tickets — mock mode only (plan §9). */
+const IS_SUPABASE = import.meta.env.VITE_API_MODE === 'supabase'
+
 function vibrate(pattern: number | number[]) {
   if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
     try {
@@ -410,7 +413,8 @@ export function Scan() {
         </span>
       </button>
 
-      {/* demo previews — honest labels, demo data only */}
+      {/* demo previews — honest labels, demo data only (mock mode only) */}
+      {!IS_SUPABASE && (
       <div className="px-5 pb-6 pt-3">
         <div className="flex gap-2.5">
           <button
@@ -432,6 +436,7 @@ export function Scan() {
           Preview buttons verify synthetic demo tickets
         </p>
       </div>
+      )}
     </div>
   )
 }

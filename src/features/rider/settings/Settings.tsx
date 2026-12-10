@@ -343,7 +343,8 @@ export function Settings() {
           </Button>
         </section>
 
-        {/* danger zone */}
+        {/* danger zone — mock demo reset only (plan §9) */}
+        {import.meta.env.VITE_API_MODE !== 'supabase' && (
         <section>
           <h2 className="text-micro text-faint">Demo data</h2>
           <div className="mt-2 rounded-card border border-danger/25 bg-danger-soft/50 p-4">
@@ -361,6 +362,7 @@ export function Settings() {
             </button>
           </div>
         </section>
+        )}
 
         <p className="text-center text-[11px] text-faint">Shuttlr 1.0.0 · OAU campus transport</p>
       </div>
