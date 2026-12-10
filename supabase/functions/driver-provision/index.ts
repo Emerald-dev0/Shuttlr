@@ -1,0 +1,160 @@
+/**
+ * Driver provisioning + account ban administration (plan §8.1, §8.7).
+ * JWT-authenticated (verify_jwt default). The caller is resolved from the
+ * Bearer token; service-role operations happen only after authorisation:
+ *
+ *  - approve-driver {applicationId, tempPassword?, busId?}  (admin only)
+ *      Creates the phone Auth user, then calls admin_review_application
+ *      RPC *as the admin* (user JWT) so is_admin() holds in SQL.
+ *      Compensates by deleting the Auth user if the RPC fails.
+ *      Returns the temporary password once for out-of-band handover.
+ *  - ban-user {authId}   (self or admin)  — freeze companion (§8.1)
+ *  - unban-user {authId} (admin only)
+ */
+import { createClient } from 'jsr:@supabase/supabase-js@2'
+import { ApiError, errorResponse, jsonResponse } from '../_shared/errors.ts'
+import { anonClient, serviceClient, unwrap } from '../_shared/supabase.ts'
+
+type JsonRecord = Record<string, unknown>
+
+function requireString(body: JsonRecord, key: string): string {
+  const value = body[key]
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new ApiError('INVALID', `Missing ${key}`)
+  }
+  return value
+}
+
+/** '+234 803...' / '+234803...' -> '234803...' (GoTrue phone format). */
+function phoneDigits(phone: string): string {
+  return phone.replace(/\D/g, '')
+}
+
+/** Resolve the caller from the Authorization header via GoTrue. */
+async function caller(req: Request) {
+  const token = req.headers.get('Authorization')?.replace(/^Bearer\s+/i, '')
+  if (!token || token === Deno.env.get('SUPABASE_ANON_KEY')) {
+    throw new ApiError('UNAUTHORIZED', 'Not signed in')
+  }
+  const client = anonClient()
+  const { data, error } = await client.auth.getUser(token)
+  if (error || !data.user) throw new ApiError('UNAUTHORIZED', 'Invalid session')
+  return { user: data.user, token }
+}
+
+/** A JWT-scoped client acting as the caller (RLS + is_admin() apply). */
+function asUser(token: string) {
+  return createClient(
+    Deno.env.get('SUPABASE_URL')!,
+    Deno.env.get('SUPABASE_ANON_KEY')!,
+    {
+      global: { headers: { Authorization: `Bearer ${token}` } },
+      auth: { autoRefreshToken: false, persistSession: false },
+    },
+  )
+}
+
+async function requireAdmin(authUserId: string): Promise<void> {
+  const service = serviceClient()
+  const { data, error } = await service
+    .from('admins')
+    .select('id')
+    .eq('auth_id', authUserId)
+    .limit(1)
+  if (error) throw new ApiError('INVALID', error.message)
+  if (!data || data.length === 0) {
+    throw new ApiError('UNAUTHORIZED', 'Admins only')
+  }
+}
+
+Deno.serve(async (req) => {
+  try {
+    const body = (await req.json().catch(() => {
+      throw new ApiError('INVALID', 'JSON body required')
+    })) as JsonRecord
+    const action = requireString(body, 'action')
+    const { user, token } = await caller(req)
+    const service = serviceClient()
+
+    if (action === 'approve-driver') {
+      await requireAdmin(user.id)
+      const applicationId = requireString(body, 'applicationId')
+      const busId = typeof body.busId === 'string' ? body.busId : null
+      const tempPassword =
+        typeof body.tempPassword === 'string' && body.tempPassword.length >= 8
+          ? body.tempPassword
+          : `Tmp-${crypto.randomUUID().slice(0, 8)}!9x`
+
+      const application = unwrap<Record<string, unknown> | null>(
+        await service
+          .from('driver_applications')
+          .select('*')
+          .eq('id', applicationId)
+          .maybeSingle(),
+      )
+      if (!application) throw new ApiError('NOT_FOUND', 'Application not found')
+      if (application.status !== 'pending') {
+        throw new ApiError('CONFLICT', 'Application already reviewed')
+      }
+      const phone = phoneDigits(String(application.phone ?? ''))
+      if (phone.length < 7) throw new ApiError('INVALID', 'Application has no usable phone')
+
+      const { data: created, error: createError } =
+        await service.auth.admin.createUser({
+          phone,
+          password: tempPassword,
+          phone_confirm: true,
+          user_metadata: {
+            role: 'driver',
+            full_name: String(application.full_name ?? ''),
+          },
+        })
+      if (createError || !created.user) {
+        throw new ApiError('INVALID', createError?.message ?? 'Could not provision driver login')
+      }
+      const authId = created.user.id
+
+      try {
+        const reviewed = unwrap<Record<string, unknown>>(
+          await asUser(token).rpc('admin_review_application', {
+            p_application_id: applicationId,
+            p_decision: 'approved',
+            p_auth_id: authId,
+            p_bus_id: busId,
+          }),
+        )
+        return jsonResponse({
+          approved: true,
+          driverId: reviewed.driver_id,
+          authId,
+          // Returned once for out-of-band handover to the driver (§8.7).
+          tempPassword,
+        })
+      } catch (err) {
+        // Compensation: no orphan login for an unapproved driver.
+        await service.auth.admin.deleteUser(authId).catch(() => undefined)
+        throw err
+      }
+    }
+
+    if (action === 'ban-user' || action === 'unban-user') {
+      const targetAuthId = requireString(body, 'authId')
+      if (action === 'unban-user') {
+        await requireAdmin(user.id)
+      } else if (user.id !== targetAuthId) {
+        await requireAdmin(user.id)
+      }
+      const { error } = await service.auth.admin.updateUserById(targetAuthId, {
+        ban_duration: action === 'ban-user' ? '876000h' : '0h',
+      })
+      if (error) throw new ApiError('INVALID', error.message)
+      return jsonResponse(
+        action === 'ban-user' ? { banned: true } : { banned: false },
+      )
+    }
+
+    throw new ApiError('INVALID', `Unknown action: ${action}`)
+  } catch (err) {
+    return errorResponse(err)
+  }
+})

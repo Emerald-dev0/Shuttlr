@@ -10,6 +10,9 @@ The demo is a real, end-to-end application with every screen wired. Your job is 
 contract it relies on real: a secured API, durable Postgres, real Novac collections, real push —
 **without changing the UI semantics below.**
 
+> **Implementation plan:** [`BACKEND_PLAN.md`](./BACKEND_PLAN.md) — phased roadmap, Supabase schema,
+> API mapping, and frontend cutover steps for this handover.
+
 ---
 
 ## 1. Non-negotiable invariants
