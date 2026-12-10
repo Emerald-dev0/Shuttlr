@@ -478,6 +478,10 @@
     // Public signing keys (kid rotation); public halves only.
     "keys-current": {
       "verify_jwt": false
+    },
+    // Gateway callback: authenticity is the Novac signature, not a JWT.
+    "novac-webhook": {
+      "verify_jwt": false
     }
   },
 
