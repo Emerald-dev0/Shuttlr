@@ -482,6 +482,10 @@
     // Gateway callback: authenticity is the Novac signature, not a JWT.
     "novac-webhook": {
       "verify_jwt": false
+    },
+    // Cron-invoked with the legacy service-role JWT; gateway verifies it.
+    "push-dispatch": {
+      "verify_jwt": true
     }
   },
 
