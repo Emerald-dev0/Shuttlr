@@ -52,9 +52,16 @@ Deno.serve(async (req) => {
       const target = requireString(body, 'target')
       const purpose = parsePurpose(body)
       const provider = Deno.env.get('OTP_PROVIDER') ?? 'console'
-      if (provider !== 'console') {
-        // Real SMS/email providers land in Phase 11; fail loudly instead of
-        // silently accepting codes nobody received (plan §8.1).
+      // Fail loudly BEFORE creating a challenge when delivery cannot work.
+      if (provider === 'sms') {
+        if (!Deno.env.get('TERMII_API_KEY') || !Deno.env.get('TERMII_SENDER_ID')) {
+          throw new ApiError('INVALID', 'OTP delivery not configured')
+        }
+      } else if (provider === 'email') {
+        if (!Deno.env.get('RESEND_API_KEY') || !Deno.env.get('OTP_FROM_EMAIL')) {
+          throw new ApiError('INVALID', 'OTP delivery not configured')
+        }
+      } else if (provider !== 'console') {
         throw new ApiError('INVALID', 'OTP delivery not configured')
       }
 
@@ -65,13 +72,48 @@ Deno.serve(async (req) => {
           p_purpose: purpose,
         }),
       )
-      // Console provider: delivery = server log (dev/staging only).
-      console.log(`[otp:${channel}:${purpose}] code for ${target}: ${created.code}`)
+
+      if (provider === 'console') {
+        // Console provider: delivery = server log (dev/staging only).
+        console.log(`[otp:${channel}:${purpose}] code for ${target}: ${created.code}`)
+      } else if (provider === 'sms') {
+        const digits = target.replace(/\D/g, '')
+        const to = digits.startsWith('0') ? `234${digits.slice(1)}` : digits
+        const res = await fetch('https://api.ng.termii.com/api/sms/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            api_key: Deno.env.get('TERMII_API_KEY'),
+            to,
+            from: Deno.env.get('TERMII_SENDER_ID'),
+            sms: `Your Shuttlr code is ${created.code}. It expires in 5 minutes.`,
+            type: 'plain',
+            channel: 'generic',
+          }),
+        })
+        if (!res.ok) throw new ApiError('INVALID', 'Could not send the code. Try again.')
+      } else {
+        // email via Resend
+        const res = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${Deno.env.get('RESEND_API_KEY')}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: Deno.env.get('OTP_FROM_EMAIL'),
+            to: [target],
+            subject: 'Your Shuttlr code',
+            text: `Your Shuttlr code is ${created.code}. It expires in 5 minutes.`,
+          }),
+        })
+        if (!res.ok) throw new ApiError('INVALID', 'Could not send the code. Try again.')
+      }
 
       const devReturnCode = Deno.env.get('OTP_DEV_RETURN_CODE') === '1'
       return jsonResponse({
         sent: true,
-        ...(devReturnCode ? { demoCode: created.code } : {}),
+        ...(provider === 'console' && devReturnCode ? { demoCode: created.code } : {}),
       })
     }
 

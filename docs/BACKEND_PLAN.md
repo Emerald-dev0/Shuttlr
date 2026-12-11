@@ -727,7 +727,8 @@ signing material in `dist/`, not the anon key.
 | `NOVAC_BASE`, `NOVAC_SECRET_KEY`, `NOVAC_WEBHOOK_SECRET`, `NOVAC_PUBLIC_KEY` | Real adapter only; Edge config fails fast if `real` is selected without them |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web-push; private half secret-only |
 | `OTP_PROVIDER`, `OTP_DEV_RETURN_CODE` | `console`\|`sms`\|`email`; dev-return-code gated (§8.1) — must be unset in prod project |
-| `SMS_API_KEY`, `EMAIL_API_KEY` | Provider keys when chosen (§17) |
+| `TERMII_API_KEY`, `TERMII_SENDER_ID` | SMS OTP delivery (§8.1) when `OTP_PROVIDER=sms` |
+| `RESEND_API_KEY`, `OTP_FROM_EMAIL` | Email OTP delivery when `OTP_PROVIDER=email` |
 
 **Project config** (`supabase/config.jsonc` + dashboard): email confirmation on/off per env,
 Auth rate limits, per-function `verify_jwt` (false only for `novac-webhook` and
