@@ -6,12 +6,13 @@ import { vi } from 'vitest'
 import { mutateServer, resetServerState } from '@/server/db'
 
 const SESSION_KEY = 'shuttlr:session'
+const realSetTimeout = globalThis.setTimeout
 let paymentCounterOffset = 1000
 
 /**
  * Enable fake timers for `setTimeout`/`clearTimeout`/`Date` only, leaving
- * `setImmediate` real so async WebCrypto (`crypto.subtle`) worker-thread jobs
- * can settle between simulated timers without deadlocking.
+ * real event-loop turns available so async WebCrypto (`crypto.subtle`)
+ * worker-thread jobs can settle cleanly between simulated timers.
  */
 export function useMockFakeTimers(): void {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
@@ -33,14 +34,15 @@ export async function resetMockBackend(): Promise<void> {
 }
 
 /**
- * Run an async operation while iteratively advancing Vitest fake timers past
- * mock `simulate()` latencies (160–399 ms), yielding to the real event loop
- * via `setImmediate` so WebCrypto work completes cleanly between timers.
+ * Run an async operation while advancing Vitest fake timers past mock
+ * `simulate()` latencies (160–399 ms). When no fake timers are pending yet
+ * (e.g. awaiting OpenSSL/WebCrypto worker thread under parallel CPU load),
+ * yields briefly via captured `realSetTimeout` until settled or next timer arrives.
  */
 export async function resolveWithFakeTimers<T>(
   operation: () => Promise<T>,
   stepMs = 500,
-  maxSteps = 50,
+  maxSteps = 200,
 ): Promise<T> {
   let settled = false
   const promise = operation()
@@ -53,9 +55,10 @@ export async function resolveWithFakeTimers<T>(
     },
   )
   for (let i = 0; i < maxSteps && !settled; i++) {
-    await vi.advanceTimersByTimeAsync(stepMs)
-    if (!settled) {
-      await new Promise<void>((resolve) => setImmediate(resolve))
+    if (vi.getTimerCount() > 0) {
+      await vi.advanceTimersByTimeAsync(stepMs)
+    } else {
+      await new Promise<void>((resolve) => realSetTimeout(resolve, 5))
     }
   }
   return promise

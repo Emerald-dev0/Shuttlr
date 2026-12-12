@@ -8,6 +8,8 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
+      // Allows Vitest to import Edge `_shared/*.ts` modules under Node without Deno.
+      'jsr:@supabase/supabase-js@2': '@supabase/supabase-js',
     },
   },
   server: {
@@ -21,7 +23,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'tests/edge/**/*.test.ts'],
     setupFiles: ['src/test/storage.ts'],
   },
 })
