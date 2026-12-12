@@ -17,9 +17,11 @@ Build and test:
 
 ```bash
 npm run build      # type-check + production bundle in dist/
-npm test           # vitest — signing, auth, top-up, boarding lifecycle
+npm test           # vitest — signing, auth, top-up, boarding, concurrency, sync, contract
 npm run typecheck  # tsc --noEmit
 ```
+
+See [docs/TESTING.md](./docs/TESTING.md) for the full test inventory, CI gates, known-defect pins, and how to run the opt-in Supabase-mode contract suite.
 
 ### Demo accounts
 

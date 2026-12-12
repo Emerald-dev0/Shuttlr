@@ -65,3 +65,4 @@ Bad: `fixed stuff`, `Update code`, `WIP`, `Phase 4` (no type → hook rejects).
 
 Small, logical commits that build and pass tests (`npm test` / `pnpm test`) on their own.
 Never commit secrets, `.env` files, `dist/`, or `node_modules/`.
+See [docs/TESTING.md](./docs/TESTING.md) for the test suites, CI workflow, and dist secret scan.

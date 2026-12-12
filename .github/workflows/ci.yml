@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, backend]
+  push:
+    branches: [main, backend]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, test, and mock-mode build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (Active LTS satisfying Vite 8 / Vitest 5 / supabase-js engines)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies cleanly from package-lock.json
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit and mock-mode contract tests
+        run: npm test
+
+      - name: Production build (mock mode default)
+        run: npm run build
+
+  build-supabase-mode:
+    name: Supabase-mode build smoke and dist secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies cleanly from package-lock.json
+        run: npm ci
+
+      - name: Build frontend in supabase mode (public placeholders only)
+        env:
+          VITE_API_MODE: supabase
+          VITE_SUPABASE_URL: https://placeholder-ci.supabase.co
+          VITE_SUPABASE_ANON_KEY: sb_publishable_ci_placeholder_not_a_real_key
+        run: npm run build
+
+      - name: Scan dist/ for leaked server secrets or private keys
+        run: node scripts/scan-dist-secrets.mjs dist
+
+  dependency-audit:
+    name: Dependency security audit (advisory)
+    runs-on: ubuntu-latest
+    # Advisory until vulnerabilities are triaged (BACKEND_PLAN §14)
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Run npm audit (high+)
+        run: npm audit --audit-level=high
+
+  # ---------------------------------------------------------------------------
+  # FUTURE (NOT ENABLED): Hosted-dev integration & pgTAP job (BACKEND_PLAN §13)
+  #
+  # Intentionally commented out until:
+  #   1. Olly confirms the hosted dev Supabase project is safe for automated
+  #      test runs with throwaway prefixes and cleanup.
+  #   2. Required GitHub Actions secrets are configured (NEVER point at prod):
+  #        - SUPABASE_ACCESS_TOKEN      (Supabase CLI management token)
+  #        - SUPABASE_DEV_PROJECT_REF   (dev project ref only; never prod)
+  #        - SUPABASE_DEV_URL           (dev project https URL)
+  #        - SUPABASE_DEV_ANON_KEY      (dev publishable/anon key)
+  #        - SUPABASE_DEV_DB_URL        (direct Postgres URI for pgTAP)
+  #
+  # hosted-dev-integration:
+  #   name: Hosted-dev pgTAP & Supabase contract suite
+  #   runs-on: ubuntu-latest
+  #   needs: [verify, build-supabase-mode]
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: actions/setup-node@v4
+  #       with:
+  #         node-version: 24
+  #         cache: npm
+  #     - run: npm ci
+  #     - name: Run Supabase-mode contract suite against dev project
+  #       env:
+  #         VITE_API_MODE: supabase
+  #         VITE_SUPABASE_URL: ${{ secrets.SUPABASE_DEV_URL }}
+  #         VITE_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_DEV_ANON_KEY }}
+  #         SHUTTLR_CONTRACT_TARGET: dev
+  #       run: npm test
+  #     - name: Run pgTAP RLS & RPC invariant tests (requires pgtap extension on dev)
+  #       run: echo "Run pg_prove against SUPABASE_DEV_DB_URL"
+  # ---------------------------------------------------------------------------
