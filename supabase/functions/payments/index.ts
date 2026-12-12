@@ -10,11 +10,17 @@
  *  - cancel     {paymentId}           -> PaymentIntent DTO
  *  - dev-settle {reference, outcome}  -> {settled:true}   (mock mode only)
  */
-import { createClient } from 'jsr:@supabase/supabase-js@2'
-import { ApiError, errorResponse, jsonResponse } from '../_shared/errors.ts'
+import { createClient } from 'jsr:@supabase/supabase-js@2.120.0'
+import {
+  ApiError,
+  errorResponse,
+  handleCorsPreflight,
+  jsonResponse,
+} from '../_shared/errors.ts'
 import {
   MockNovacAdapter,
   resolveNovacAdapter,
+  validateTopUpInput,
   type MockSettlementStore,
   type NovacAdapter,
 } from '../_shared/novac.ts'
@@ -145,6 +151,8 @@ async function walletSnapshot(riderId: string) {
 }
 
 Deno.serve(async (req) => {
+  const preflight = handleCorsPreflight(req)
+  if (preflight) return preflight
   try {
     const body = (await req.json().catch(() => {
       throw new ApiError('INVALID', 'JSON body required')
@@ -167,10 +175,8 @@ Deno.serve(async (req) => {
       if (riderStatus === 'frozen') {
         throw new ApiError('FROZEN', 'This account is frozen')
       }
-      const amount = body.amount
-      if (typeof amount !== 'number' || !Number.isInteger(amount)) {
-        throw new ApiError('INVALID', 'amount (integer naira) required')
-      }
+      // Validate integer naira range (₦100–₦500,000) & currency BEFORE calling gateway.
+      const amount = validateTopUpInput(body.amount, body.currency)
       // Gateway first: no intent row exists unless the provider accepted.
       const started = await adapter.initiate(amount, 'wallet-topup')
       const row = unwrap<PaymentRow>(
@@ -182,7 +188,7 @@ Deno.serve(async (req) => {
       )
       // gatewayReference is transport-only metadata: the staging mock
       // checkout needs it to call dev-settle; prod ignores it.
-      return jsonResponse({ ...paymentDto(row), gatewayReference: started.gatewayReference })
+      return jsonResponse({ ...paymentDto(row), gatewayReference: started.gatewayReference }, 200, req)
     }
 
     if (action === 'confirm') {
@@ -206,15 +212,15 @@ Deno.serve(async (req) => {
           payment: paymentDto(row),
           confirmed: true,
           wallet: await walletSnapshot(riderId),
-        })
+        }, 200, req)
       }
       if (row.status === 'failed' || row.status === 'cancelled') {
-        return jsonResponse({ payment: paymentDto(row), confirmed: false })
+        return jsonResponse({ payment: paymentDto(row), confirmed: false }, 200, req)
       }
 
       const verdict = await adapter.verify(row.gateway_reference ?? row.internal_ref)
       if (verdict.status === 'pending') {
-        return jsonResponse({ payment: paymentDto(row), confirmed: false })
+        return jsonResponse({ payment: paymentDto(row), confirmed: false }, 200, req)
       }
 
       row = unwrap<PaymentRow>(
@@ -226,7 +232,7 @@ Deno.serve(async (req) => {
       )
 
       if (row.status !== 'completed') {
-        return jsonResponse({ payment: paymentDto(row), confirmed: false })
+        return jsonResponse({ payment: paymentDto(row), confirmed: false }, 200, req)
       }
       const tx = unwrap<Record<string, unknown> | null>(
         await service
@@ -242,7 +248,7 @@ Deno.serve(async (req) => {
         confirmed: true,
         wallet: await walletSnapshot(riderId),
         ...(tx ? { transaction: transactionDto(tx) } : {}),
-      })
+      }, 200, req)
     }
 
     if (action === 'cancel') {
@@ -254,7 +260,7 @@ Deno.serve(async (req) => {
       const row = unwrap<PaymentRow>(
         await asUser(token).rpc('cancel_payment', { p_payment_id: paymentId }),
       )
-      return jsonResponse(paymentDto(row))
+      return jsonResponse(paymentDto(row), 200, req)
     }
 
     if (action === 'dev-settle') {
@@ -271,11 +277,11 @@ Deno.serve(async (req) => {
         throw new ApiError('INVALID', 'outcome must be success or failed')
       }
       await adapter.settle(reference, outcome)
-      return jsonResponse({ settled: true })
+      return jsonResponse({ settled: true }, 200, req)
     }
 
     throw new ApiError('INVALID', `Unknown action: ${String(action)}`)
   } catch (err) {
-    return errorResponse(err)
+    return errorResponse(err, req)
   }
 })

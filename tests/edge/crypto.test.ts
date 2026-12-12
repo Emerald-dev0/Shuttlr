@@ -9,6 +9,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   generateKeyPairJwk,
+  selectPublishedKeys,
   serializeCredential as serializeEdgeCredential,
   signCredential,
   verifySerializedCredential,
@@ -120,14 +121,39 @@ describe('supabase/functions/_shared/crypto.ts', () => {
     expect((await verifySerializedCredential(`${v1PayloadB64}.sig`, keys)).reason).toBe('malformed')
   })
 
-  // Known defect: supabase/functions/_shared/crypto.ts:186-191 does not guard against
-  // JSON `null` / primitive payloads before reading `payload.version`, throwing TypeError
-  // instead of returning `{ ok: false, reason: 'malformed' }`. Fixed in Task 5.
-  it.fails('returns malformed (instead of throwing) when payload decodes to JSON null', async () => {
+  it('returns malformed (instead of throwing) when payload decodes to JSON null', async () => {
     const { publicKeyJwk } = await generateKeyPairJwk()
     const nullB64 = Buffer.from('null').toString('base64url')
     const result = await verifySerializedCredential(`${nullB64}.sig`, { 'key-2026-1': publicKeyJwk })
     expect(result).toEqual({ ok: false, reason: 'malformed' })
+  })
+
+  it('rejects prototype property names as unknown-kid', async () => {
+    const { publicKeyJwk, privateKeyJwk } = await generateKeyPairJwk()
+    const qr = serializeEdgeCredential(await signCredential(baseInput('toString', privateKeyJwk)))
+    const result = await verifySerializedCredential(qr, { 'key-2026-1': publicKeyJwk })
+    expect(result.ok).toBe(false)
+    expect(result.reason).toBe('unknown-kid')
+  })
+
+  it('selectPublishedKeys chooses newest active key as current while keeping older keys published', async () => {
+    const oldKey = await generateKeyPairJwk()
+    const newKey = await generateKeyPairJwk()
+
+    const published = selectPublishedKeys([
+      { kid: 'key-2026-1', public_key_jwk: oldKey.publicKeyJwk, status: 'active', created_at: '2026-12-10T08:00:00Z' },
+      { kid: 'key-2026-2', public_key_jwk: newKey.publicKeyJwk, status: 'active', created_at: '2026-12-11T08:00:00Z' },
+      { kid: 'key-2026-0', public_key_jwk: oldKey.publicKeyJwk, status: 'retired', created_at: '2026-12-09T08:00:00Z' },
+    ])
+
+    // Matches issue-credential's descending created_at selection
+    expect(published.current?.kid).toBe('key-2026-2')
+    expect(published.keys.map((k) => k.kid)).toEqual(['key-2026-2', 'key-2026-1', 'key-2026-0'])
+
+    // Tokens signed by older active key still verify against the published keys map
+    const keyMap = Object.fromEntries(published.keys.map((k) => [k.kid, k.publicKeyJwk as JsonWebKey]))
+    const oldToken = serializeEdgeCredential(await signCredential(baseInput('key-2026-1', oldKey.privateKeyJwk)))
+    expect((await verifySerializedCredential(oldToken, keyMap)).ok).toBe(true)
   })
 
   it('rejects unknown kid and supports key rotation while old public key stays published', async () => {

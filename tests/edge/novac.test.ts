@@ -10,7 +10,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   MockNovacAdapter,
   RealNovacAdapter,
+  mapNovacWebhookStatus,
+  processNovacWebhook,
   resolveNovacAdapter,
+  validateTopUpInput,
   type MockSettlement,
   type MockSettlementStore,
 } from '../../supabase/functions/_shared/novac.ts'
@@ -192,5 +195,107 @@ describe('supabase/functions/_shared/novac.ts — RealNovacAdapter HMAC & reques
 
     const [firstUrl] = fetchMock.mock.calls[0] as unknown as [string]
     expect(firstUrl).toBe('https://novac.test/v1/transactions/verify/ref%2F1')
+  })
+})
+
+describe('supabase/functions/_shared/novac.ts — top-up validation & webhook processing', () => {
+  it('validateTopUpInput enforces integer naira 100..500000 and NGN currency before gateway call', () => {
+    expect(validateTopUpInput(100)).toBe(100)
+    expect(validateTopUpInput(500_000, 'NGN')).toBe(500_000)
+    expect(validateTopUpInput(1000, 'ngn')).toBe(1000)
+
+    expect(() => validateTopUpInput(99)).toThrow(/Minimum top-up/)
+    expect(() => validateTopUpInput(500_001)).toThrow(/Maximum top-up/)
+    expect(() => validateTopUpInput(150.5)).toThrow(/integer/)
+    expect(() => validateTopUpInput(Number.NaN)).toThrow(/integer/)
+    expect(() => validateTopUpInput('500')).toThrow(/integer/)
+    expect(() => validateTopUpInput(500, 'USD')).toThrow(/Unsupported currency/)
+  })
+
+  it('mapNovacWebhookStatus uses an exact allowlist (unsuccessful never settles as completed)', () => {
+    expect(mapNovacWebhookStatus({ status: 'completed' })).toBe('completed')
+    expect(mapNovacWebhookStatus({ event: 'payment.successful' })).toBe('completed')
+    expect(mapNovacWebhookStatus({ status: 'unsuccessful' })).toBe('failed')
+    expect(mapNovacWebhookStatus({ event: 'payment.failed' })).toBe('failed')
+    expect(mapNovacWebhookStatus({ status: 'pending' })).toBeNull()
+    expect(mapNovacWebhookStatus({ status: 'unknown_state' })).toBeNull()
+  })
+
+  it('processNovacWebhook enforces signature first, retries after transient settle failure, and deduplicates processed events', async () => {
+    const adapter = new RealNovacAdapter({
+      base: 'https://novac.test',
+      secretKey: 'sk_test',
+      webhookSecret: 'whsec_test',
+    })
+    const processed = new Set<string>()
+    const settleCalls: Array<{ id: string; status: string }> = []
+    let failNextSettle = true
+
+    const makeDeps = () => ({
+      adapter,
+      findPaymentByGatewayRef: vi.fn(async (ref: string) =>
+        ref === 'nvc_1' ? { id: 'pay-1' } : null,
+      ),
+      hasProcessedWebhookEvent: vi.fn(async (_p: string, ref: string) => processed.has(ref)),
+      settlePayment: vi.fn(async (id: string, status: 'completed' | 'failed') => {
+        if (failNextSettle) {
+          failNextSettle = false
+          throw new Error('transient db outage')
+        }
+        settleCalls.push({ id, status })
+        return { status }
+      }),
+      recordWebhookEvent: vi.fn(async (_p: string, ref: string) => {
+        processed.add(ref)
+      }),
+    })
+
+    // 1. Bad signature rejected before any DB call
+    const badDeps = makeDeps()
+    await expect(
+      processNovacWebhook('{"reference":"nvc_1","status":"completed"}', 'bad-sig', badDeps),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    expect(badDeps.findPaymentByGatewayRef).not.toHaveBeenCalled()
+    expect(badDeps.settlePayment).not.toHaveBeenCalled()
+
+    // 2. Unsuccessful payload settles as failed, never completed
+    const unsucBody = JSON.stringify({ reference: 'nvc_1', status: 'unsuccessful' })
+    const unsucSig = await computeHmacHex('whsec_test', unsucBody)
+    failNextSettle = false
+    const unsucDeps = makeDeps()
+    const unsucRes = await processNovacWebhook(unsucBody, unsucSig, unsucDeps)
+    expect(unsucRes).toEqual({ received: true, status: 'failed' })
+    expect(settleCalls[0]).toEqual({ id: 'pay-1', status: 'failed' })
+    processed.clear()
+    settleCalls.length = 0
+
+    // 3. Unknown status rejected without settling
+    const unkBody = JSON.stringify({ reference: 'nvc_1', status: 'weird_event' })
+    const unkSig = await computeHmacHex('whsec_test', unkBody)
+    await expect(processNovacWebhook(unkBody, unkSig, makeDeps())).rejects.toMatchObject({
+      code: 'INVALID',
+    })
+
+    // 4. Transient DB error during settlePayment does NOT record webhook_events; retry credits
+    const okBody = JSON.stringify({ reference: 'nvc_1', status: 'payment.successful' })
+    const okSig = await computeHmacHex('whsec_test', okBody)
+    failNextSettle = true
+    const firstDeps = makeDeps()
+    await expect(processNovacWebhook(okBody, okSig, firstDeps)).rejects.toThrow(/transient db outage/)
+    expect(firstDeps.recordWebhookEvent).not.toHaveBeenCalled()
+    expect(processed.has('nvc_1')).toBe(false)
+
+    // Provider retry succeeds and records event
+    const retryDeps = makeDeps()
+    const retryRes = await processNovacWebhook(okBody, okSig, retryDeps)
+    expect(retryRes).toEqual({ received: true, status: 'completed' })
+    expect(settleCalls).toEqual([{ id: 'pay-1', status: 'completed' }])
+    expect(processed.has('nvc_1')).toBe(true)
+
+    // 5. Duplicate delivery acks 200 without re-calling settlePayment
+    const dupDeps = makeDeps()
+    const dupRes = await processNovacWebhook(okBody, okSig, dupDeps)
+    expect(dupRes).toEqual({ received: true, duplicate: true })
+    expect(dupDeps.settlePayment).not.toHaveBeenCalled()
   })
 })

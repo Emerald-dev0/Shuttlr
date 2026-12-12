@@ -9,7 +9,13 @@
  *  - issue   {routeId, passengers, scope, idempotencyKey?} -> IssuedTicket DTO
  *  - refresh {ticketId}                                    -> IssuedTicket DTO
  */
-import { ApiError, errorResponse, jsonResponse } from '../_shared/errors.ts'
+import {
+  ApiError,
+  errorResponse,
+  handleCorsPreflight,
+  jsonResponse,
+} from '../_shared/errors.ts'
+import { assertRiderNotFrozen } from '../_shared/auth.ts'
 import {
   signCredential,
   type SignedCredentialV2,
@@ -128,6 +134,8 @@ function lagosDayEndMs(now: number): number {
 }
 
 Deno.serve(async (req) => {
+  const preflight = handleCorsPreflight(req)
+  if (preflight) return preflight
   try {
     const body = (await req.json().catch(() => {
       throw new ApiError('INVALID', 'JSON body required')
@@ -137,9 +145,7 @@ Deno.serve(async (req) => {
     const { riderId, riderName, riderStatus } = await callerRider(req)
 
     if (action === 'issue') {
-      if (riderStatus === 'frozen') {
-        throw new ApiError('FROZEN', 'This account is frozen')
-      }
+      assertRiderNotFrozen(riderStatus)
       const routeId = body.routeId
       const passengers = body.passengers
       const scope = body.scope
@@ -187,10 +193,12 @@ Deno.serve(async (req) => {
             typeof body.idempotencyKey === 'string' ? body.idempotencyKey : null,
         }),
       )
-      return jsonResponse(ticketDto(row, riderName))
+      return jsonResponse(ticketDto(row, riderName), 200, req)
     }
 
     if (action === 'refresh') {
+      // Locked policy (BACKEND_HANDOVER §1 #7): frozen riders cannot refresh credentials.
+      assertRiderNotFrozen(riderStatus)
       const ticketId = body.ticketId
       if (typeof ticketId !== 'string' || !ticketId) {
         throw new ApiError('INVALID', 'Missing ticketId')
@@ -205,7 +213,7 @@ Deno.serve(async (req) => {
       )
       if (!current) throw new ApiError('NOT_FOUND', 'Ticket not found')
       // Mock semantics: non-active tickets return unchanged.
-      if (current.state !== 'active') return jsonResponse(ticketDto(current, riderName))
+      if (current.state !== 'active') return jsonResponse(ticketDto(current, riderName), 200, req)
 
       const { kid, privateKeyJwk } = await activeSigningKey()
       const signed = await signCredential({
@@ -229,11 +237,11 @@ Deno.serve(async (req) => {
           p_kid: kid,
         }),
       )
-      return jsonResponse(ticketDto(row, riderName))
+      return jsonResponse(ticketDto(row, riderName), 200, req)
     }
 
     throw new ApiError('INVALID', `Unknown action: ${String(action)}`)
   } catch (err) {
-    return errorResponse(err)
+    return errorResponse(err, req)
   }
 })

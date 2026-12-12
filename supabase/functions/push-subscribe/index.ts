@@ -4,9 +4,14 @@
  * the subscription was stored — otherwise the UI keeps its "local
  * delivery" copy and we never fake a remote push.
  */
-import { ApiError, errorResponse, jsonResponse } from '../_shared/errors.ts'
+import {
+  ApiError,
+  errorResponse,
+  handleCorsPreflight,
+  jsonResponse,
+} from '../_shared/errors.ts'
 import { unwrap, anonClient, serviceClient } from '../_shared/supabase.ts'
-import { resolveVapidKeys } from '../_shared/webpush.ts'
+import { resolveVapidKeys, validatePushEndpoint } from '../_shared/webpush.ts'
 
 type JsonRecord = Record<string, unknown>
 
@@ -36,6 +41,8 @@ function requireString(body: JsonRecord, key: string): string {
 }
 
 Deno.serve(async (req) => {
+  const preflight = handleCorsPreflight(req)
+  if (preflight) return preflight
   try {
     const body = (await req.json().catch(() => {
       throw new ApiError('INVALID', 'JSON body required')
@@ -55,15 +62,8 @@ Deno.serve(async (req) => {
         throw new ApiError('INVALID', 'Missing subscription')
       }
       const endpoint = requireString(subscription, 'endpoint')
-      let parsed: URL
-      try {
-        parsed = new URL(endpoint)
-      } catch {
-        throw new ApiError('INVALID', 'endpoint must be a URL')
-      }
-      if (parsed.protocol !== 'https:') {
-        throw new ApiError('INVALID', 'endpoint must be https')
-      }
+      // SSRF guard: https only, no private/localhost IPs, allowlisted push host suffixes.
+      validatePushEndpoint(endpoint)
       const keys = subscription.keys as JsonRecord | undefined
       if (!keys || typeof keys !== 'object') {
         throw new ApiError('INVALID', 'Missing subscription keys')
@@ -95,7 +95,7 @@ Deno.serve(async (req) => {
         { onConflict: 'endpoint' },
       )
       if (error) throw new ApiError('INVALID', error.message)
-      return jsonResponse({ durable: vapidReady })
+      return jsonResponse({ durable: vapidReady }, 200, req)
     }
 
     if (action === 'unsubscribe') {
@@ -106,11 +106,11 @@ Deno.serve(async (req) => {
         .eq('endpoint', endpoint)
         .eq('user_id', userId)
       if (error) throw new ApiError('INVALID', error.message)
-      return jsonResponse({ durable: vapidReady })
+      return jsonResponse({ durable: vapidReady }, 200, req)
     }
 
     throw new ApiError('INVALID', `Unknown action: ${String(action)}`)
   } catch (err) {
-    return errorResponse(err)
+    return errorResponse(err, req)
   }
 })

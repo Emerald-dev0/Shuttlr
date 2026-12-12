@@ -221,3 +221,146 @@ export function resolveNovacAdapter(
   }
   throw new ApiError('INVALID', `Unknown NOVAC_MODE: ${mode}`)
 }
+
+/* ------------------------------------------------------------------ */
+/* Payment input validation & Novac webhook pure helpers (Task 5)      */
+/* ------------------------------------------------------------------ */
+
+export const MIN_TOPUP_NAIRA = 100
+export const MAX_TOPUP_NAIRA = 500_000
+export const SUPPORTED_TOPUP_CURRENCY = 'NGN'
+
+/**
+ * Validate rider wallet top-up input BEFORE calling `adapter.initiate()`.
+ * Mirrors SQL constraints (`20261210152000_payments.sql:27-32`) and HANDOVER §4.
+ */
+export function validateTopUpInput(amount: unknown, currency?: unknown): number {
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || !Number.isInteger(amount)) {
+    throw new ApiError('INVALID', 'amount (integer naira) required')
+  }
+  if (amount < MIN_TOPUP_NAIRA) {
+    throw new ApiError('INVALID', `Minimum top-up is ₦${MIN_TOPUP_NAIRA}`)
+  }
+  if (amount > MAX_TOPUP_NAIRA) {
+    throw new ApiError('INVALID', `Maximum top-up is ₦${MAX_TOPUP_NAIRA.toLocaleString()}`)
+  }
+  if (currency !== undefined && currency !== null) {
+    if (typeof currency !== 'string' || currency.trim().toUpperCase() !== SUPPORTED_TOPUP_CURRENCY) {
+      throw new ApiError('INVALID', `Unsupported currency; only ${SUPPORTED_TOPUP_CURRENCY} is accepted`)
+    }
+  }
+  return amount
+}
+
+const WEBHOOK_SUCCESS_STATUSES = new Set([
+  'completed',
+  'success',
+  'successful',
+  'payment.successful',
+  'payment.completed',
+  'charge.success',
+  'transaction.successful',
+])
+
+const WEBHOOK_FAILED_STATUSES = new Set([
+  'failed',
+  'failure',
+  'declined',
+  'unsuccessful',
+  'payment.failed',
+  'charge.failed',
+  'transaction.failed',
+])
+
+/**
+ * Exact allowlist mapping for Novac webhook statuses/events.
+ * Never uses substring matching (`includes('success')` would misclassify
+ * `'unsuccessful'` as completed). Unknown/pending statuses return `null`.
+ */
+export function mapNovacWebhookStatus(
+  payload: Record<string, unknown>,
+): 'completed' | 'failed' | null {
+  const candidates = [payload.status, payload.event, payload.type]
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue
+    const normalized = raw.trim().toLowerCase()
+    if (!normalized) continue
+    if (WEBHOOK_SUCCESS_STATUSES.has(normalized)) return 'completed'
+    if (WEBHOOK_FAILED_STATUSES.has(normalized)) return 'failed'
+  }
+  return null
+}
+
+export interface NovacWebhookDeps {
+  adapter: NovacAdapter
+  findPaymentByGatewayRef(reference: string): Promise<{ id: string } | null>
+  hasProcessedWebhookEvent(provider: string, reference: string): Promise<boolean>
+  settlePayment(
+    paymentId: string,
+    status: 'completed' | 'failed',
+    failureReason: string | null,
+  ): Promise<{ status: string }>
+  recordWebhookEvent(
+    provider: string,
+    reference: string,
+    payload: Record<string, unknown>,
+  ): Promise<void>
+}
+
+/**
+ * Pure/injectable Novac webhook processor:
+ *  1) Verify signature over raw body BEFORE JSON parse or any DB read/write.
+ *  2) Map status via exact allowlist (`unsuccessful` -> `failed`, unknown -> `INVALID`).
+ *  3) Check idempotency ledger (`webhook_events`) for already-processed retries.
+ *  4) Call `settle_payment` RPC FIRST (DB conditional UPDATE guarantees exactly-once).
+ *  5) Record `webhook_events` ONLY AFTER `settle_payment` succeeds so transient DB
+ *     errors allow provider retries to still settle and credit the wallet.
+ */
+export async function processNovacWebhook(
+  rawBody: string,
+  signature: string | null,
+  deps: NovacWebhookDeps,
+): Promise<{ received: true; duplicate?: true; status?: string }> {
+  const valid = await deps.adapter.verifyWebhookSignature(rawBody, signature)
+  if (!valid) throw new ApiError('UNAUTHORIZED', 'Invalid webhook signature')
+
+  let payload: Record<string, unknown>
+  try {
+    const parsed = JSON.parse(rawBody) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('not object')
+    }
+    payload = parsed as Record<string, unknown>
+  } catch {
+    throw new ApiError('INVALID', 'Webhook body must be JSON')
+  }
+
+  const reference =
+    (typeof payload.reference === 'string' && payload.reference) ||
+    (typeof payload.gateway_reference === 'string' && payload.gateway_reference) ||
+    (typeof payload.gatewayReference === 'string' && payload.gatewayReference) ||
+    ''
+  if (!reference) throw new ApiError('INVALID', 'Webhook missing reference')
+
+  const settledStatus = mapNovacWebhookStatus(payload)
+  if (!settledStatus) throw new ApiError('INVALID', 'Webhook status not recognised')
+
+  const payment = await deps.findPaymentByGatewayRef(reference)
+  if (!payment) throw new ApiError('NOT_FOUND', 'Unknown gateway reference')
+
+  if (await deps.hasProcessedWebhookEvent('novac', reference)) {
+    return { received: true, duplicate: true }
+  }
+
+  const failureReason =
+    settledStatus === 'failed'
+      ? String(payload.failureReason ?? payload.failure_reason ?? 'Payment declined')
+      : null
+
+  // Settle BEFORE recording in webhook_events so a transient settlement error
+  // does not lock out provider retries. DB `settle_payment` enforces exactly-once.
+  const settled = await deps.settlePayment(payment.id, settledStatus, failureReason)
+  await deps.recordWebhookEvent('novac', reference, payload)
+
+  return { received: true, status: settled.status }
+}

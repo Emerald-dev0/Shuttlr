@@ -9,7 +9,16 @@
  *  - verify         {channel, target, purpose, code} -> {verified, grantToken?}
  *  - reset-complete {grantToken, newPassword} -> {reset:true}
  */
-import { ApiError, errorResponse, jsonResponse } from '../_shared/errors.ts'
+import {
+  ApiError,
+  errorResponse,
+  handleCorsPreflight,
+  jsonResponse,
+} from '../_shared/errors.ts'
+import {
+  normalizeResetIdentifier,
+  shouldReturnDevOtpCode,
+} from '../_shared/otp.ts'
 import { serviceClient, unwrap } from '../_shared/supabase.ts'
 
 type OtpChannel = 'phone' | 'email'
@@ -40,6 +49,8 @@ function parsePurpose(body: Record<string, unknown>): OtpPurpose {
 }
 
 Deno.serve(async (req) => {
+  const preflight = handleCorsPreflight(req)
+  if (preflight) return preflight
   try {
     const body = (await req.json().catch(() => {
       throw new ApiError('INVALID', 'JSON body required')
@@ -110,11 +121,20 @@ Deno.serve(async (req) => {
         if (!res.ok) throw new ApiError('INVALID', 'Could not send the code. Try again.')
       }
 
-      const devReturnCode = Deno.env.get('OTP_DEV_RETURN_CODE') === '1'
-      return jsonResponse({
-        sent: true,
-        ...(provider === 'console' && devReturnCode ? { demoCode: created.code } : {}),
+      const includeDemoCode = shouldReturnDevOtpCode({
+        OTP_PROVIDER: provider,
+        OTP_DEV_RETURN_CODE: Deno.env.get('OTP_DEV_RETURN_CODE'),
+        SUPABASE_URL: Deno.env.get('SUPABASE_URL'),
+        SHUTTLR_ENV: Deno.env.get('SHUTTLR_ENV'),
       })
+      return jsonResponse(
+        {
+          sent: true,
+          ...(includeDemoCode ? { demoCode: created.code } : {}),
+        },
+        200,
+        req,
+      )
     }
 
     if (action === 'verify') {
@@ -130,10 +150,14 @@ Deno.serve(async (req) => {
           p_code: code,
         }),
       )
-      return jsonResponse({
-        verified: result.verified === true,
-        ...(result.grant_token ? { grantToken: result.grant_token } : {}),
-      })
+      return jsonResponse(
+        {
+          verified: result.verified === true,
+          ...(result.grant_token ? { grantToken: result.grant_token } : {}),
+        },
+        200,
+        req,
+      )
     }
 
     if (action === 'reset-complete') {
@@ -146,18 +170,16 @@ Deno.serve(async (req) => {
       const grant = unwrap<{ identifier: string }>(
         await supabase.rpc('consume_reset_grant', { p_token: grantToken }),
       )
-      const identifier = grant.identifier.replace(/[\s-]/g, '')
-      if (!/^[^\s,()]+$/.test(identifier)) {
-        throw new ApiError('INVALID', 'Invalid identifier')
-      }
+      // Preserves hyphens in emails (e.g. a-b@oau.edu.ng) and uses parameterized .eq()
+      // against only tables that have the matching column.
+      const target = normalizeResetIdentifier(grant.identifier)
 
-      // Resolve identifier -> Auth user (email for riders/admins, phone for drivers).
       let authId: string | null = null
-      for (const table of ['riders', 'drivers', 'admins'] as const) {
+      for (const table of target.tables) {
         const { data, error } = await supabase
           .from(table)
           .select('auth_id')
-          .or(`email.eq.${identifier},phone.eq.${identifier}`)
+          .eq(target.column, target.value)
           .not('auth_id', 'is', null)
           .limit(1)
         if (error) throw new ApiError('INVALID', error.message)
@@ -173,11 +195,11 @@ Deno.serve(async (req) => {
         password: newPassword,
       })
       if (error) throw new ApiError('INVALID', error.message)
-      return jsonResponse({ reset: true })
+      return jsonResponse({ reset: true }, 200, req)
     }
 
     throw new ApiError('INVALID', `Unknown action: ${action}`)
   } catch (err) {
-    return errorResponse(err)
+    return errorResponse(err, req)
   }
 })

@@ -11,8 +11,17 @@
  *  - ban-user {authId}   (self or admin)  — freeze companion (§8.1)
  *  - unban-user {authId} (admin only)
  */
-import { createClient } from 'jsr:@supabase/supabase-js@2'
-import { ApiError, errorResponse, jsonResponse } from '../_shared/errors.ts'
+import { createClient } from 'jsr:@supabase/supabase-js@2.120.0'
+import {
+  authorizeProvisionAction,
+  banDurationForAction,
+} from '../_shared/auth.ts'
+import {
+  ApiError,
+  errorResponse,
+  handleCorsPreflight,
+  jsonResponse,
+} from '../_shared/errors.ts'
 import { anonClient, serviceClient, unwrap } from '../_shared/supabase.ts'
 
 type JsonRecord = Record<string, unknown>
@@ -54,7 +63,7 @@ function asUser(token: string) {
   )
 }
 
-async function requireAdmin(authUserId: string): Promise<void> {
+async function isAdminAuthUser(authUserId: string): Promise<boolean> {
   const service = serviceClient()
   const { data, error } = await service
     .from('admins')
@@ -62,12 +71,12 @@ async function requireAdmin(authUserId: string): Promise<void> {
     .eq('auth_id', authUserId)
     .limit(1)
   if (error) throw new ApiError('INVALID', error.message)
-  if (!data || data.length === 0) {
-    throw new ApiError('UNAUTHORIZED', 'Admins only')
-  }
+  return Boolean(data && data.length > 0)
 }
 
 Deno.serve(async (req) => {
+  const preflight = handleCorsPreflight(req)
+  if (preflight) return preflight
   try {
     const body = (await req.json().catch(() => {
       throw new ApiError('INVALID', 'JSON body required')
@@ -77,7 +86,11 @@ Deno.serve(async (req) => {
     const service = serviceClient()
 
     if (action === 'approve-driver') {
-      await requireAdmin(user.id)
+      authorizeProvisionAction({
+        action: 'approve-driver',
+        callerAuthId: user.id,
+        isAdmin: await isAdminAuthUser(user.id),
+      })
       const applicationId = requireString(body, 'applicationId')
       const busId = typeof body.busId === 'string' ? body.busId : null
       const tempPassword =
@@ -123,13 +136,17 @@ Deno.serve(async (req) => {
             p_bus_id: busId,
           }),
         )
-        return jsonResponse({
-          approved: true,
-          driverId: reviewed.driver_id,
-          authId,
-          // Returned once for out-of-band handover to the driver (§8.7).
-          tempPassword,
-        })
+        return jsonResponse(
+          {
+            approved: true,
+            driverId: reviewed.driver_id,
+            authId,
+            // Returned once for out-of-band handover to the driver (§8.7).
+            tempPassword,
+          },
+          200,
+          req,
+        )
       } catch (err) {
         // Compensation: no orphan login for an unapproved driver.
         await service.auth.admin.deleteUser(authId).catch(() => undefined)
@@ -139,22 +156,32 @@ Deno.serve(async (req) => {
 
     if (action === 'ban-user' || action === 'unban-user') {
       const targetAuthId = requireString(body, 'authId')
-      if (action === 'unban-user') {
-        await requireAdmin(user.id)
-      } else if (user.id !== targetAuthId) {
-        await requireAdmin(user.id)
-      }
+      // Locked policy: unban-user is strictly admin-only; ban-user allows self or admin.
+      authorizeProvisionAction({
+        action,
+        callerAuthId: user.id,
+        targetAuthId,
+        isAdmin: await isAdminAuthUser(user.id),
+      })
       const { error } = await service.auth.admin.updateUserById(targetAuthId, {
-        ban_duration: action === 'ban-user' ? '876000h' : '0h',
+        ban_duration: banDurationForAction(action),
       })
       if (error) throw new ApiError('INVALID', error.message)
+      // On self-freeze, also revoke all existing sessions globally via GoTrue Admin signOut.
+      // (When an admin freezes another user, GoTrue's ban_duration blocks refresh/re-login
+      //  and RPCs/Edge functions re-check profile status='frozen' on every call.)
+      if (action === 'ban-user' && user.id === targetAuthId) {
+        await service.auth.admin.signOut(token, 'global').catch(() => undefined)
+      }
       return jsonResponse(
         action === 'ban-user' ? { banned: true } : { banned: false },
+        200,
+        req,
       )
     }
 
     throw new ApiError('INVALID', `Unknown action: ${action}`)
   } catch (err) {
-    return errorResponse(err)
+    return errorResponse(err, req)
   }
 })

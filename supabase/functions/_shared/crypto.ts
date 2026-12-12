@@ -188,9 +188,14 @@ export async function verifySerializedCredential(
   } catch {
     return { ok: false, reason: 'malformed' }
   }
-  if (payload.version !== 2) return { ok: false, reason: 'malformed' }
+  if (!payload || typeof payload !== 'object' || payload.version !== 2) {
+    return { ok: false, reason: 'malformed' }
+  }
 
-  const publicKeyJwk = publicKeysByKid[payload.kid]
+  const publicKeyJwk =
+    typeof payload.kid === 'string' && Object.hasOwn(publicKeysByKid, payload.kid)
+      ? publicKeysByKid[payload.kid]
+      : undefined
   if (!publicKeyJwk) return { ok: false, reason: 'unknown-kid', payload }
 
   try {
@@ -212,4 +217,40 @@ export async function verifySerializedCredential(
 
 export function serializeCredential(credential: SignedCredentialV2): string {
   return `${encodeJsonB64Url(credential.payload)}.${credential.signature}`
+}
+
+export interface SigningKeyRecord {
+  kid: string
+  public_key_jwk: unknown
+  status: 'active' | 'retired'
+  created_at?: string
+}
+
+/**
+ * Shape published signing keys consistently with `issue-credential`:
+ * `current` is the newest active key (`created_at` descending), while all
+ * active and retired keys remain in `keys[]` so older offline tokens still verify.
+ */
+export function selectPublishedKeys(rows: SigningKeyRecord[]) {
+  const ordered = [...rows].sort((a, b) => {
+    if (!a.created_at || !b.created_at) return 0
+    return Date.parse(b.created_at) - Date.parse(a.created_at)
+  })
+  const keys = ordered.map((row) => ({
+    kid: row.kid,
+    status: row.status,
+    publicKeyJwk: row.public_key_jwk,
+  }))
+  const active = ordered.find((row) => row.status === 'active')
+  return {
+    current: active
+      ? {
+          kid: active.kid,
+          algorithm: 'ECDSA-P256' as const,
+          version: 2 as const,
+          publicKeyJwk: active.public_key_jwk,
+        }
+      : null,
+    keys,
+  }
 }

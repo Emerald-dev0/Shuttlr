@@ -1,18 +1,23 @@
 /**
  * Unit tests for `supabase/functions/_shared/errors.ts`.
  * Covers ApiErrorCode -> HTTP status mapping, JSON response envelopes,
- * unhandled error redaction, and CORS/OPTIONS defect pins.
+ * unhandled error redaction, CORS allowlist reflection, and OPTIONS preflight.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import * as errorsMod from '../../supabase/functions/_shared/errors.ts'
 import {
   ApiError,
+  CORS_ALLOW_HEADERS,
+  DEFAULT_ALLOWED_ORIGINS,
   ERROR_HTTP_STATUS,
+  corsHeaders,
   errorResponse,
+  handleCorsPreflight,
   jsonResponse,
+  resolveAllowedOrigins,
 } from '../../supabase/functions/_shared/errors.ts'
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -63,23 +68,50 @@ describe('supabase/functions/_shared/errors.ts', () => {
     'wrong-role authorization errors return HTTP 403 with code UNAUTHORIZED (BACKEND_PLAN §7.2 vs _shared/errors.ts:30 — awaits lead decision)',
   )
 
-  // Known defect (fixed in Task 5): supabase/functions/_shared/errors.ts:42-47 sets only
-  // `content-type: application/json` and emits no CORS headers (`Access-Control-Allow-Origin` /
-  // `Access-Control-Allow-Headers`), blocking browser `supabase.functions.invoke(...)` calls.
-  it.fails('includes CORS headers on JSON responses for allowlisted origins', () => {
-    const res = jsonResponse({ ok: true })
-    expect(res.headers.get('access-control-allow-origin')).toBeTruthy()
-    expect(res.headers.get('access-control-allow-headers')).toBeTruthy()
+  it('includes CORS headers on JSON and error responses for allowlisted origins (never wildcard)', () => {
+    expect(resolveAllowedOrigins(undefined)).toEqual([...DEFAULT_ALLOWED_ORIGINS])
+    expect(resolveAllowedOrigins('https://app.shuttlr.ng, *, https://staging.shuttlr.ng/')).toEqual([
+      'https://app.shuttlr.ng',
+      'https://staging.shuttlr.ng',
+    ])
+
+    const allowedReq = new Request('https://edge.test/payments', {
+      method: 'POST',
+      headers: { Origin: 'http://localhost:5173' },
+    })
+    const okRes = jsonResponse({ ok: true }, 200, allowedReq)
+    expect(okRes.headers.get('access-control-allow-origin')).toBe('http://localhost:5173')
+    expect(okRes.headers.get('vary')).toBe('Origin')
+    expect(okRes.headers.get('access-control-allow-headers')).toBe(CORS_ALLOW_HEADERS)
+
+    const errRes = errorResponse(new ApiError('FROZEN', 'Frozen'), allowedReq)
+    expect(errRes.status).toBe(403)
+    expect(errRes.headers.get('access-control-allow-origin')).toBe('http://localhost:5173')
+    expect(errRes.headers.get('vary')).toBe('Origin')
+
+    // Disallowed origin must never be reflected (and never '*')
+    const evilReq = new Request('https://edge.test/payments', {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example' },
+    })
+    const evilHeaders = corsHeaders(evilReq)
+    expect(evilHeaders['Access-Control-Allow-Origin']).toBeUndefined()
+    expect(evilHeaders.Vary).toBe('Origin')
   })
 
-  // Known defect (fixed in Task 5): supabase/functions/_shared/errors.ts:1-60 exports no
-  // `OPTIONS` preflight handler for browser CORS requests across the 10 Edge Functions.
-  it.fails('provides an OPTIONS CORS preflight handler in _shared/errors.ts', () => {
-    const mod = errorsMod as Record<string, unknown>
-    const hasPreflightHelper =
-      typeof mod.corsPreflight === 'function' ||
-      typeof mod.handleCors === 'function' ||
-      typeof mod.optionsResponse === 'function'
-    expect(hasPreflightHelper).toBe(true)
+  it('provides an OPTIONS CORS preflight handler returning 204 before auth', () => {
+    const preflightReq = new Request('https://edge.test/scan-verify', {
+      method: 'OPTIONS',
+      headers: { Origin: 'http://127.0.0.1:5173' },
+    })
+    const preflightRes = handleCorsPreflight(preflightReq)
+    expect(preflightRes).not.toBeNull()
+    expect(preflightRes?.status).toBe(204)
+    expect(preflightRes?.headers.get('access-control-allow-origin')).toBe('http://127.0.0.1:5173')
+    expect(preflightRes?.headers.get('access-control-allow-methods')).toContain('OPTIONS')
+    expect(preflightRes?.headers.get('access-control-allow-headers')).toContain('idempotency-key')
+
+    const postReq = new Request('https://edge.test/scan-verify', { method: 'POST' })
+    expect(handleCorsPreflight(postReq)).toBeNull()
   })
 })

@@ -9,10 +9,13 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  ALLOWED_PUSH_HOST_SUFFIXES,
   InvalidSubscriptionError,
   encryptPushMessage,
+  isServiceRoleDispatchBearer,
   resolveVapidKeys,
   sendPush,
+  validatePushEndpoint,
   vapidAuthorization,
   type VapidKeys,
 } from '../../supabase/functions/_shared/webpush.ts'
@@ -218,11 +221,7 @@ describe('supabase/functions/_shared/webpush.ts', () => {
     ).rejects.toBeInstanceOf(InvalidSubscriptionError)
   })
 
-  // Known defect (fixed in Task 5): supabase/functions/_shared/webpush.ts:108-126 violates
-  // RFC 8291: uses 'WebPushInfo\0' instead of 'WebPush: info\0', imports 32-byte IKM directly
-  // as AES-256-GCM instead of deriving 16-byte AES-128-GCM CEK via HKDF-Extract(salt, IKM),
-  // and derives nonce with 'Content-Encoding: aes128gcm\0' instead of 'Content-Encoding: nonce\0'.
-  it.fails('encryptPushMessage output is decryptable by an independent RFC 8291 aes128gcm receiver', async () => {
+  it('encryptPushMessage output is decryptable by an independent RFC 8291 aes128gcm receiver', async () => {
     const sub = await generateTestSubscriber()
     const payload = JSON.stringify({ title: 'Ticket issued', body: 'Main Gate -> Campus Core' })
     const encrypted = await encryptPushMessage(payload, sub.uaPublicB64, sub.authSecretB64)
@@ -236,9 +235,7 @@ describe('supabase/functions/_shared/webpush.ts', () => {
     expect(decrypted).toBe(payload)
   })
 
-  // Known defect (fixed in Task 5): supabase/functions/_shared/webpush.ts:190 emits legacy
-  // draft-02 `WebPush <jwt>` instead of RFC 8292 `vapid t=<jwt>, k=<publicKey>`.
-  it.fails('vapidAuthorization emits an RFC 8292 `vapid t=<jwt>, k=<key>` header with verifiable ES256 JWT', async () => {
+  it('vapidAuthorization emits an RFC 8292 `vapid t=<jwt>, k=<key>` header with verifiable ES256 JWT', async () => {
     const { vapid, publicKey } = await generateTestVapidKeys()
     const endpoint = 'https://fcm.googleapis.com/fcm/send/example-subscription'
     const header = await vapidAuthorization(endpoint, vapid)
@@ -267,10 +264,7 @@ describe('supabase/functions/_shared/webpush.ts', () => {
     expect(validSig).toBe(true)
   })
 
-  // Known defect (fixed in Task 5): supabase/functions/_shared/webpush.ts:220-223 sends
-  // `Content-Type: application/json` and legacy `Crypto-Key` + `WebPush` Authorization headers
-  // instead of RFC 8291/8292 `Content-Type: application/octet-stream` and `vapid t=..., k=...`.
-  it.fails('sendPush sends RFC 8291/8292 headers (application/octet-stream, aes128gcm, vapid auth)', async () => {
+  it('sendPush sends RFC 8291/8292 headers (application/octet-stream, aes128gcm, vapid auth)', async () => {
     const sub = await generateTestSubscriber()
     const { vapid } = await generateTestVapidKeys()
     const fetchMock = vi.fn(async () => new Response(null, { status: 201 }))
@@ -278,7 +272,7 @@ describe('supabase/functions/_shared/webpush.ts', () => {
 
     const status = await sendPush(
       {
-        endpoint: 'https://push.example.test/sub/1',
+        endpoint: 'https://fcm.googleapis.com/fcm/send/sub-1',
         keys: { p256dh: sub.uaPublicB64, auth: sub.authSecretB64 },
       },
       '{"title":"Test"}',
@@ -292,5 +286,46 @@ describe('supabase/functions/_shared/webpush.ts', () => {
     expect(headers['Content-Type']).toBe('application/octet-stream')
     expect(headers.Authorization).toMatch(/^vapid t=/)
     expect(headers['Crypto-Key']).toBeUndefined()
+  })
+
+  it('validatePushEndpoint allows known push services and blocks SSRF vectors', () => {
+    expect(ALLOWED_PUSH_HOST_SUFFIXES.length).toBeGreaterThanOrEqual(5)
+    expect(validatePushEndpoint('https://fcm.googleapis.com/fcm/send/abc').hostname).toBe('fcm.googleapis.com')
+    expect(validatePushEndpoint('https://updates.push.services.mozilla.com/wpush/v2/abc').hostname).toBe(
+      'updates.push.services.mozilla.com',
+    )
+    expect(validatePushEndpoint('https://wns2-bl2p.notify.windows.com/?token=1').hostname).toBe(
+      'wns2-bl2p.notify.windows.com',
+    )
+    expect(validatePushEndpoint('https://web.push.apple.com/Qxyz').hostname).toBe('web.push.apple.com')
+
+    const blocked = [
+      'http://fcm.googleapis.com/fcm/send/abc', // non-https
+      'https://localhost/push', // localhost
+      'https://127.0.0.1/push', // IPv4 loopback
+      'https://169.254.169.254/latest/meta-data/', // link-local metadata
+      'https://10.0.0.1/internal', // private RFC1918
+      'https://192.168.1.5/internal', // private RFC1918
+      'https://[::1]/push', // IPv6 loopback
+      'https://fcm.googleapis.com@127.0.0.1/push', // userinfo SSRF trick
+      'https://user:pass@fcm.googleapis.com/push', // embedded credentials
+      'https://fcm.googleapis.com:8443/push', // non-standard port
+      'https://evil.example/push', // non-allowlisted domain
+      'https://notfcm.googleapis.com/push', // suffix spoofing without dot boundary
+    ]
+    for (const url of blocked) {
+      expect(() => validatePushEndpoint(url), `expected blocked: ${url}`).toThrow()
+    }
+  })
+
+  it('isServiceRoleDispatchBearer accepts only JWT payloads carrying role=service_role', () => {
+    const makeJwt = (payload: Record<string, unknown>) =>
+      `${Buffer.from('{"alg":"HS256"}').toString('base64url')}.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.sig`
+
+    expect(isServiceRoleDispatchBearer(`Bearer ${makeJwt({ role: 'service_role' })}`)).toBe(true)
+    expect(isServiceRoleDispatchBearer(`Bearer ${makeJwt({ role: 'authenticated' })}`)).toBe(false)
+    expect(isServiceRoleDispatchBearer(`Bearer ${makeJwt({ role: 'anon' })}`)).toBe(false)
+    expect(isServiceRoleDispatchBearer('Bearer not-a-jwt')).toBe(false)
+    expect(isServiceRoleDispatchBearer(null)).toBe(false)
   })
 })

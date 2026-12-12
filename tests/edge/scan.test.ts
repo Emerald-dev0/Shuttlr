@@ -35,7 +35,7 @@ function makeQueryBuilder(table: string) {
   return builder
 }
 
-vi.mock('jsr:@supabase/supabase-js@2', () => ({
+vi.mock('jsr:@supabase/supabase-js@2.120.0', () => ({
   createClient: vi.fn(() => ({
     auth: { getUser: mockGetUser },
     from: (table: string) => makeQueryBuilder(table),
@@ -43,13 +43,19 @@ vi.mock('jsr:@supabase/supabase-js@2', () => ({
 }))
 
 import { ApiError } from '../../supabase/functions/_shared/errors.ts'
+import type { TicketCredentialV2 } from '../../supabase/functions/_shared/crypto.ts'
 import { unwrap } from '../../supabase/functions/_shared/supabase.ts'
 import {
+  MAX_SYNC_BATCH_SIZE,
   callerDriver,
+  classifyOfflineSyncScan,
+  evaluateOnlineScan,
   flaggedRef,
   insertFlagged,
   loadPublicKeys,
   outcomeMessage,
+  parseSyncScans,
+  safeIsoTimestamp,
 } from '../../supabase/functions/_shared/scan.ts'
 
 beforeEach(() => {
@@ -102,10 +108,7 @@ describe('supabase/functions/_shared/supabase.ts — unwrap', () => {
     }
   })
 
-  // Known defect (fixed in Task 5): supabase/functions/_shared/supabase.ts:35-42 ignores
-  // `result.error.code` (SQLSTATE), mapping Postgres unique violations (`23505`) to `INVALID`
-  // instead of `CONFLICT` as required by BACKEND_PLAN §7.2 (L324-325).
-  it.fails('maps SQLSTATE 23505 unique violations to ApiError(CONFLICT)', () => {
+  it('maps SQLSTATE 23505 unique violations to ApiError(CONFLICT)', () => {
     try {
       unwrap({ data: null, error: { message: 'duplicate key value', code: '23505' } })
       expect.unreachable('should have thrown')
@@ -130,12 +133,7 @@ describe('supabase/functions/_shared/scan.ts', () => {
     expect(outcomeMessage({ outcome: 'already-used' })).toBe('Already used')
   })
 
-  // Known defect (fixed in Task 5): supabase/functions/_shared/scan.ts:101-106 calls
-  // `toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })` WITHOUT
-  // `timeZone: 'Africa/Lagos'`, rendering UTC in Edge Functions instead of Lagos time
-  // (BACKEND_PLAN §2.2 #14). Asserts the `timeZone` option directly so this check is
-  // independent of the test host's local timezone.
-  it.fails('formats already-used timestamp explicitly in Africa/Lagos timezone', () => {
+  it('formats already-used timestamp explicitly in Africa/Lagos timezone', () => {
     const spy = vi.spyOn(Date.prototype, 'toLocaleTimeString')
     const msg = outcomeMessage({
       outcome: 'already-used',
@@ -207,10 +205,7 @@ describe('supabase/functions/_shared/scan.ts', () => {
     })
   })
 
-  // Known defect (fixed in Task 5): supabase/functions/_shared/scan.ts:26-36 selects
-  // `id, full_name, verification, bus_id` and checks `verification === 'approved'`,
-  // but never selects or checks `drivers.status === 'frozen'` (BACKEND_PLAN §6.3, §8.1).
-  it.fails('callerDriver rejects a frozen approved driver with FROZEN', async () => {
+  it('callerDriver rejects a frozen approved driver with FROZEN', async () => {
     mockGetUser.mockResolvedValueOnce({ data: { user: { id: 'auth-frozen' } }, error: null })
     tableResults.set('drivers', {
       data: {
@@ -229,6 +224,7 @@ describe('supabase/functions/_shared/scan.ts', () => {
         }),
       ),
     ).rejects.toMatchObject({ code: 'FROZEN' })
+    expect(selectedColumnsByTable.get('drivers')).toContain('status')
   })
 
   it('loadPublicKeys maps signing_keys rows into a kid -> JWK lookup', async () => {
@@ -256,5 +252,137 @@ describe('supabase/functions/_shared/scan.ts', () => {
       driver: 'Babatunde',
       status: 'needs-review',
     })
+  })
+
+  it('evaluateOnlineScan blocks tampered, wrong-scope, stale refreshed nonce, and expired QR on active refreshed ticket', () => {
+    const now = 1_700_000_000_000
+    const payload: TicketCredentialV2 = {
+      version: 2,
+      kid: 'key-1',
+      tid: 'tkt-1',
+      sub: 'rider-1',
+      rid: 'route-1',
+      from: 'A',
+      to: 'B',
+      pax: 1,
+      scope: 'online',
+      iat: now - 10_000,
+      exp: now + 80_000,
+      nonce: 'nonce-current',
+    }
+    const activeRow = {
+      id: 'tkt-1',
+      state: 'active',
+      expires_at: new Date(now + 80_000).toISOString(),
+      credential_payload: { nonce: 'nonce-current' },
+    }
+
+    // Valid matching nonce -> redeem
+    expect(evaluateOnlineScan({ ok: true, payload }, activeRow, now).action).toBe('redeem')
+
+    // Tampered -> invalid
+    expect(evaluateOnlineScan({ ok: false, reason: 'bad-signature' }, activeRow, now)).toEqual({
+      action: 'return',
+      response: { outcome: 'invalid', message: 'This QR is not a valid Shuttlr credential' },
+    })
+
+    // Wrong scope -> invalid
+    expect(
+      evaluateOnlineScan(
+        { ok: true, payload: { ...payload, scope: 'invalid-scope' as 'online' } },
+        activeRow,
+        now,
+      ),
+    ).toMatchObject({ action: 'return', response: { outcome: 'invalid' } })
+
+    // Stale refreshed QR (old nonce) -> rejected as expired without redeeming
+    expect(
+      evaluateOnlineScan(
+        { ok: true, payload: { ...payload, nonce: 'nonce-old' } },
+        activeRow,
+        now,
+      ),
+    ).toMatchObject({ action: 'return', response: { outcome: 'expired', ticketId: 'tkt-1' } })
+
+    // Expired QR presented against refreshed active ticket -> rejected as expired without redeeming
+    expect(
+      evaluateOnlineScan(
+        { ok: false, reason: 'expired', payload: { ...payload, exp: now - 1_000 } },
+        activeRow,
+        now,
+      ),
+    ).toMatchObject({ action: 'return', response: { outcome: 'expired', ticketId: 'tkt-1' } })
+
+    // Already-used ticket still delegates to redeem_ticket so duplicate is flagged
+    expect(
+      evaluateOnlineScan(
+        { ok: false, reason: 'expired', payload: { ...payload, nonce: 'nonce-old' } },
+        { ...activeRow, state: 'used' },
+        now,
+      ).action,
+    ).toBe('redeem')
+
+    // Gifted/rejected ticket defensively returns rejected (avoids SQL scans.result CHECK bug)
+    expect(
+      evaluateOnlineScan({ ok: true, payload }, { ...activeRow, state: 'gifted' }, now),
+    ).toMatchObject({ action: 'return', response: { outcome: 'rejected' } })
+  })
+
+  it('parseSyncScans enforces batch size cap, rejects null elements, and safeIsoTimestamp avoids RangeError', () => {
+    expect(() => parseSyncScans({ scans: [null] })).toThrow(/must be an object/)
+    const oversized = Array.from({ length: MAX_SYNC_BATCH_SIZE + 1 }, (_, i) => ({
+      id: `s-${i}`,
+      qr: 'a.b',
+      at: 1_700_000_000_000,
+    }))
+    expect(() => parseSyncScans({ scans: oversized })).toThrow(/maximum/)
+
+    const parsed = parseSyncScans({
+      scans: [{ id: 'act-9', qr: 'qr.sig', at: 1_700_000_000_000 }],
+    })
+    expect(parsed).toEqual([{ clientScanId: 'act-9', qr: 'qr.sig', at: 1_700_000_000_000 }])
+
+    // Out-of-range Date ms must not throw RangeError
+    expect(safeIsoTimestamp(1e20, 1_700_000_000_000)).toBe(new Date(1_700_000_000_000).toISOString())
+    expect(safeIsoTimestamp(1_700_000_000_000)).toBe(new Date(1_700_000_000_000).toISOString())
+  })
+
+  it('classifyOfflineSyncScan enforces scope=offline and [iat,exp] + 5m future bounds', () => {
+    const now = 1_700_000_100_000
+    const offlinePayload: TicketCredentialV2 = {
+      version: 2,
+      kid: 'key-1',
+      tid: 'tkt-off',
+      sub: 'rider-1',
+      rid: 'route-1',
+      from: 'A',
+      to: 'B',
+      pax: 1,
+      scope: 'offline',
+      iat: now - 60_000,
+      exp: now + 60_000,
+      nonce: 'n1',
+    }
+
+    // Online-scope QR rejected in offline sync
+    expect(
+      classifyOfflineSyncScan({ ok: true, payload: { ...offlinePayload, scope: 'online' } }, now, now).kind,
+    ).toBe('rejected')
+
+    // Valid offline scan within window -> redeem
+    expect(classifyOfflineSyncScan({ ok: true, payload: offlinePayload }, now, now).kind).toBe('redeem')
+
+    // Out-of-window (before iat, after exp, >5m future, or absurd timestamp 1e20) -> out-of-window
+    expect(classifyOfflineSyncScan({ ok: true, payload: offlinePayload }, offlinePayload.iat - 1, now).kind).toBe(
+      'out-of-window',
+    )
+    expect(classifyOfflineSyncScan({ ok: true, payload: offlinePayload }, 1e20, now).kind).toBe('out-of-window')
+    expect(
+      classifyOfflineSyncScan(
+        { ok: true, payload: { ...offlinePayload, exp: now + 600_000 } },
+        now + 6 * 60_000,
+        now,
+      ).kind,
+    ).toBe('out-of-window')
   })
 })

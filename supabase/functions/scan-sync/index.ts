@@ -1,54 +1,36 @@
 /**
- * Offline scan reconciliation (plan §8.6). Approved-driver JWT required.
- * Per scan: signature is re-verified server-side (an "expired" verdict only
- * means the credential's exp is past *now* — syncs arrive late, so the
- * client scan time `at` is sanity-checked against [iat, exp] and a 5-minute
- * future bound instead), then redeem_ticket runs in its own transaction.
- * Idempotent per (driver_id, client_scan_id): replays return the recorded
- * outcome. Duplicates flag for review; nothing is silently dropped.
+ * Offline scan reconciliation (plan §8.6). Approved, active driver JWT required.
+ * Enforces `scope === 'offline'` (plan §2.2 #10), batch size cap (`MAX_SYNC_BATCH_SIZE`),
+ * safe timestamp conversion, `[iat, exp]` + 5m future sanity checks, and per-scan
+ * `clientScanId` result matching via `redeem_ticket`.
  */
-import { ApiError, errorResponse, jsonResponse } from '../_shared/errors.ts'
-import { verifySerializedCredential, type TicketCredentialV2 } from '../_shared/crypto.ts'
+import {
+  ApiError,
+  errorResponse,
+  handleCorsPreflight,
+  jsonResponse,
+} from '../_shared/errors.ts'
+import { verifySerializedCredential } from '../_shared/crypto.ts'
 import { serviceClient, unwrap } from '../_shared/supabase.ts'
 import {
   callerDriver,
+  classifyOfflineSyncScan,
   insertFlagged,
   loadPublicKeys,
+  parseSyncScans,
+  safeIsoTimestamp,
   type RedeemOutcome,
 } from '../_shared/scan.ts'
 
-interface SyncScan {
-  clientScanId: string
-  qr: string
-  at: number
-}
-
-function parseScans(body: Record<string, unknown>): SyncScan[] {
-  const scans = body.scans
-  if (!Array.isArray(scans)) throw new ApiError('INVALID', 'scans array required')
-  return scans.map((raw, i) => {
-    const s = raw as Record<string, unknown>
-    const clientScanId = s.clientScanId ?? s.id
-    if (typeof clientScanId !== 'string' || !clientScanId) {
-      throw new ApiError('INVALID', `scans[${i}] missing id/clientScanId`)
-    }
-    if (typeof s.qr !== 'string' || !s.qr) {
-      throw new ApiError('INVALID', `scans[${i}] missing qr`)
-    }
-    if (typeof s.at !== 'number' || !Number.isFinite(s.at)) {
-      throw new ApiError('INVALID', `scans[${i}] missing numeric at`)
-    }
-    return { clientScanId, qr: s.qr, at: s.at }
-  })
-}
-
 Deno.serve(async (req) => {
+  const preflight = handleCorsPreflight(req)
+  if (preflight) return preflight
   try {
     const body = (await req.json().catch(() => {
       throw new ApiError('INVALID', 'JSON body required')
     })) as Record<string, unknown>
     const driver = await callerDriver(req)
-    const scans = parseScans(body)
+    const scans = parseSyncScans(body)
     const keys = await loadPublicKeys()
     const service = serviceClient()
     const now = Date.now()
@@ -59,24 +41,28 @@ Deno.serve(async (req) => {
 
     for (const scan of scans) {
       const verified = await verifySerializedCredential(scan.qr, keys)
-      // Signature-invalid (incl. malformed / unknown kid): invalid, nothing recorded.
-      if (!verified.ok && verified.reason !== 'expired') {
+      const check = classifyOfflineSyncScan(verified, scan.at, now)
+
+      if (check.kind === 'invalid') {
         results.push({ clientScanId: scan.clientScanId, id: scan.clientScanId, outcome: 'invalid' })
         continue
       }
-      const payload = verified.payload as TicketCredentialV2
 
-      // Sanity: client scan time inside the credential window, not future-dated.
-      const inWindow = scan.at >= payload.iat && scan.at <= payload.exp
-      const notFuture = scan.at <= now + 5 * 60_000
-      if (!inWindow || !notFuture) {
+      if (check.kind === 'rejected') {
+        // Production fix (plan §2.2 #10): online-scope credentials cannot be redeemed offline.
+        results.push({ clientScanId: scan.clientScanId, id: scan.clientScanId, outcome: 'rejected' })
+        continue
+      }
+
+      const payload = check.payload
+      if (check.kind === 'out-of-window') {
         const ticket = unwrap<Record<string, unknown> | null>(
           await service.from('tickets').select('id').eq('id', payload.tid).maybeSingle(),
         )
         const { error } = await service.from('scans').insert({
           driver_id: driver.driverId,
           ticket_id: ticket ? payload.tid : null,
-          at: new Date(scan.at).toISOString(),
+          at: safeIsoTimestamp(scan.at, now),
           result: 'invalid',
           passengers: payload.pax,
           offline: true,
@@ -96,11 +82,20 @@ Deno.serve(async (req) => {
         continue
       }
 
+      // Defensive guard: avoid SQL scans.result CHECK bug on gifted/rejected tickets
+      const ticketRow = unwrap<{ state: string } | null>(
+        await service.from('tickets').select('state').eq('id', payload.tid).maybeSingle(),
+      )
+      if (ticketRow && (ticketRow.state === 'gifted' || ticketRow.state === 'rejected')) {
+        results.push({ clientScanId: scan.clientScanId, id: scan.clientScanId, outcome: 'rejected' })
+        continue
+      }
+
       const outcome = unwrap<RedeemOutcome>(
         await service.rpc('redeem_ticket', {
           p_driver_id: driver.driverId,
           p_ticket_id: payload.tid,
-          p_at: new Date(scan.at).toISOString(),
+          p_at: safeIsoTimestamp(scan.at, now),
           p_offline: true,
           p_client_scan_id: scan.clientScanId,
           p_passengers: payload.pax,
@@ -117,8 +112,8 @@ Deno.serve(async (req) => {
       }
     }
 
-    return jsonResponse({ synced, duplicates, results })
+    return jsonResponse({ synced, duplicates, results }, 200, req)
   } catch (err) {
-    return errorResponse(err)
+    return errorResponse(err, req)
   }
 })

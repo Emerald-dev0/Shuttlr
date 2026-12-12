@@ -3,45 +3,33 @@
  * clients cache these to verify QR credentials offline. Retired keys stay
  * published so in-flight offline credentials (service-day TTL) still verify.
  * Private keys never leave Edge secrets and are never served here.
+ *
+ * Ordering matches `issue-credential` (`created_at` descending) so `current`
+ * always advertises the newest active signing key while all active & retired
+ * keys remain in `keys[]`.
  */
-import { errorResponse, jsonResponse } from '../_shared/errors.ts'
+import { selectPublishedKeys, type SigningKeyRecord } from '../_shared/crypto.ts'
+import {
+  errorResponse,
+  handleCorsPreflight,
+  jsonResponse,
+} from '../_shared/errors.ts'
 import { anonClient, unwrap } from '../_shared/supabase.ts'
 
-interface SigningKeyRow {
-  kid: string
-  public_key_jwk: unknown
-  status: 'active' | 'retired'
-}
-
-Deno.serve(async () => {
+Deno.serve(async (req) => {
+  const preflight = handleCorsPreflight(req)
+  if (preflight) return preflight
   try {
     const supabase = anonClient()
-    const rows = unwrap<SigningKeyRow[]>(
+    const rows = unwrap<SigningKeyRecord[]>(
       await supabase
         .from('signing_keys')
-        .select('kid, public_key_jwk, status')
-        .order('created_at', { ascending: true }),
+        .select('kid, public_key_jwk, status, created_at')
+        .order('created_at', { ascending: false }),
     )
 
-    const keys = rows.map((row) => ({
-      kid: row.kid,
-      status: row.status,
-      publicKeyJwk: row.public_key_jwk,
-    }))
-    const active = rows.find((row) => row.status === 'active')
-
-    return jsonResponse({
-      current: active
-        ? {
-            kid: active.kid,
-            algorithm: 'ECDSA-P256',
-            version: 2,
-            publicKeyJwk: active.public_key_jwk,
-          }
-        : null,
-      keys,
-    })
+    return jsonResponse(selectPublishedKeys(rows), 200, req)
   } catch (err) {
-    return errorResponse(err)
+    return errorResponse(err, req)
   }
 })
