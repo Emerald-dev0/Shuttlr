@@ -31,7 +31,7 @@ export interface QueuedAction {
 export type QueuedActionPayload =
   | { kind: 'redeem-offline'; qr: string; driverId: string; at: number }
   | { kind: 'confirm-topup'; paymentId: string; userId: string }
-  | { kind: 'mark-notifications-read' }
+  | { kind: 'mark-notifications-read'; userId?: string; notificationId?: string }
 
 interface ShuttlrSchema extends DBSchema {
   tickets: {

@@ -95,6 +95,9 @@ export const auth = {
         '/app',
       )
       return rider
+    }).then(async (rider) => {
+      await createSession(rider.id, 'rider')
+      return rider
     })
   },
 
@@ -179,6 +182,10 @@ export const auth = {
       const rider = state.riders.find((u) => u.id === userId)
       if (!rider) throw new ApiError('NOT_FOUND', 'Account not found')
       rider.status = 'frozen'
+      // Invalidate every server-side session belonging to the target user only.
+      for (const [token, rec] of Object.entries(state.sessions)) {
+        if (rec.userId === userId) delete state.sessions[token]
+      }
       await notify(
         state,
         userId,
@@ -187,16 +194,12 @@ export const auth = {
         'Your wallet and tickets are locked. We have emailed recovery steps.',
       )
     })
-  },
-
-  async unfreezeAccount(userId: string): Promise<void> {
-    await simulate()
-    await mutateServer(async (state) => {
-      const rider = state.riders.find((u) => u.id === userId)
-      if (!rider) return
-      rider.status = 'active'
-      await notify(state, userId, 'account', 'Account restored', 'Your account is active again.')
-    })
+    // Clear the browser's persisted session ONLY if it belongs to the target user
+    // (never log out an admin performing a freeze on another user).
+    const current = readPersistedSession()
+    if (current && current.userId === userId) {
+      persistSession(null)
+    }
   },
 }
 
@@ -220,16 +223,19 @@ export const wallet = {
     return { balance: w.balance, tickets: w.tickets, currency: 'NGN' }
   },
 
-  async transactions(_userId: string, kind: 'all' | 'rides' = 'all'): Promise<WalletTransaction[]> {
+  async transactions(userId: string, kind: 'all' | 'rides' = 'all'): Promise<WalletTransaction[]> {
     await simulate()
     const state = await loadServerState()
     return state.transactions
       .filter((t) => {
-        // demo ledger is single-user scoped by id prefix matching when present
+        // Scope strictly to the requesting rider (legacy unmigrated seed rows belong to rider-adaeze).
+        const ownerId = t.userId ?? 'rider-adaeze'
+        if (ownerId !== userId) return false
         if (kind === 'rides') return t.kind === 'ride'
         return t.kind !== 'freeze-adjustment'
       })
       .slice(0, 60)
+      .map(({ userId: _owner, ...dto }) => dto)
   },
 
   async initiateTopUp(_userId: string, amount: number): Promise<PaymentIntent> {
@@ -925,17 +931,26 @@ export const drivers = {
       return { outcome: 'invalid', message: 'This QR is not a valid Shuttlr credential' }
     }
     const p = result.payload
+    const payload = { tid: p.tid, from: p.from, to: p.to, pax: p.pax, scope: p.scope }
+    // Plan §2.2 #10 & §8.6: offline redemption requires an offline-scope credential.
+    if (p.scope !== 'offline') {
+      return {
+        outcome: 'rejected',
+        message: 'This ticket cannot be redeemed offline',
+        payload,
+      }
+    }
     if (input.localConsumedIds.includes(p.tid)) {
       return {
         outcome: 'duplicate-local',
         message: 'Already scanned on this device',
-        payload: { tid: p.tid, from: p.from, to: p.to, pax: p.pax, scope: p.scope },
+        payload,
       }
     }
     return {
-      outcome: p.scope === 'offline' ? 'offline-verified' : 'accepted',
-      message: p.scope === 'offline' ? 'Offline credential accepted — sync when back online' : 'Accepted',
-      payload: { tid: p.tid, from: p.from, to: p.to, pax: p.pax, scope: p.scope },
+      outcome: 'offline-verified',
+      message: 'Offline credential accepted — sync when back online',
+      payload,
     }
   },
 

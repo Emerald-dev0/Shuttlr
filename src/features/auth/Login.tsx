@@ -8,12 +8,16 @@ import { useSession } from '@/state/session'
 import { validateEmail, validatePhone } from '@/lib/validation'
 import { ApiError } from '@/server/shared'
 
-/** Quick-fill demo accounts — clearly labelled, not wired to anything real. */
-const DEMO_ACCOUNTS = [
-  { label: 'Rider', identifier: 'adaeze@shuttle.campus', icon: 'user' as const },
-  { label: 'Driver', identifier: '+2348035560490', icon: 'busFront' as const },
-  { label: 'Admin', identifier: 'ops@shuttlr.ng', icon: 'dashboard' as const },
-]
+const IS_SUPABASE = import.meta.env.VITE_API_MODE === 'supabase'
+
+/** Quick-fill demo accounts — mock mode only (plan §9.6, §18 #8). */
+const DEMO_ACCOUNTS = IS_SUPABASE
+  ? []
+  : [
+      { label: 'Rider', identifier: 'adaeze@shuttle.campus', icon: 'user' as const },
+      { label: 'Driver', identifier: '+2348035560490', icon: 'busFront' as const },
+      { label: 'Admin', identifier: 'ops@shuttlr.ng', icon: 'dashboard' as const },
+    ]
 
 export function Login() {
   const navigate = useNavigate()
@@ -66,6 +70,7 @@ export function Login() {
   }
 
   const applyDemo = (demoIdentifier: string) => {
+    if (IS_SUPABASE) return
     setIdentifier(demoIdentifier)
     setPassword('demo1234')
     setServerError(null)
@@ -87,11 +92,12 @@ export function Login() {
           >
             <Icon name="shield" size={18} className="mt-0.5 shrink-0" />
             <span>
-              This account is frozen. Your wallet and tickets are locked.{' '}
-              <Link to="/support" className="font-bold underline underline-offset-2">
-                Contact support
-              </Link>{' '}
-              to restore access.
+              This account is frozen. Sign-in, wallet and boarding are locked. Contact Shuttlr
+              support to verify your identity and restore access, or{' '}
+              <Link to="/account-frozen" className="font-bold underline underline-offset-2">
+                view recovery details
+              </Link>
+              .
             </span>
           </div>
         )}
@@ -100,6 +106,11 @@ export function Login() {
           label="Email or phone number"
           htmlFor="login-identifier"
           error={errors.identifier}
+          hint={
+            IS_SUPABASE
+              ? 'Riders & admins sign in with email · Drivers sign in with phone number'
+              : 'Riders & admins use email · Drivers use phone number'
+          }
         >
           <TextInput
             id="login-identifier"
@@ -151,7 +162,8 @@ export function Login() {
           Log in
         </Button>
 
-        {/* Demo quick-fill — development aid, not part of production UX */}
+        {/* Demo quick-fill — mock mode only (plan §9.6, §18 #8) */}
+        {!IS_SUPABASE && (
         <details className="group rounded-lg border border-line bg-surface-dim open:shadow-card">
           <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-2.5 text-[13px] font-semibold text-muted [&::-webkit-details-marker]:hidden">
             <span className="flex items-center gap-2">
@@ -180,6 +192,7 @@ export function Login() {
             </div>
           </div>
         </details>
+        )}
 
         <div className="mt-auto pt-1" />
       </form>

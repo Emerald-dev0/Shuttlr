@@ -10,6 +10,8 @@ import { cn } from '@/lib/cn'
 
 type VerificationFilter = 'all' | 'online' | 'offline'
 
+const IS_SUPABASE = import.meta.env.VITE_API_MODE === 'supabase'
+
 /** Ledger of every recorded boarding — searchable, latest first. */
 export function RideRecords() {
   const [rides, setRides] = useState<RideRecord[] | null>(null)
@@ -117,14 +119,18 @@ export function RideRecords() {
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={6} className="px-3 py-8 text-center text-caption">
-                    No records match “{query}”.
+                    {query.trim()
+                      ? `No records match “${query}”.`
+                      : 'No verified rides recorded yet.'}
                   </td>
                 </tr>
               )}
             </Table>
           </Panel>
           <p className="mt-3 text-[10px] uppercase tracking-[0.16em] text-faint">
-            Seeded baseline mixed with live verified rides
+            {IS_SUPABASE
+              ? 'Live boarding ledger · latest verified rides'
+              : 'Seeded baseline mixed with live verified rides'}
           </p>
         </>
       )}

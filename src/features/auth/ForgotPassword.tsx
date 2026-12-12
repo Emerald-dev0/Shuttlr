@@ -27,6 +27,9 @@ export function ForgotPassword() {
   const validIdentifier = () =>
     !validateEmail(identifier.trim()) || !validatePhone(identifier.trim())
 
+  const channelFor = (value: string): 'email' | 'phone' =>
+    value.trim().includes('@') ? 'email' : 'phone'
+
   const requestCode = async () => {
     if (!validIdentifier()) {
       setError('Enter the email or phone number for your account')
@@ -35,7 +38,8 @@ export function ForgotPassword() {
     setBusy(true)
     setError(null)
     try {
-      const res = await auth.requestOtp('email', identifier.trim(), 'reset')
+      const trimmed = identifier.trim()
+      const res = await auth.requestOtp(channelFor(trimmed), trimmed, 'reset')
       setDemoCode(res.demoCode)
       setStep('code')
     } catch {
@@ -54,7 +58,8 @@ export function ForgotPassword() {
     setBusy(true)
     setError(null)
     try {
-      const ok = await auth.verifyOtp('email', identifier.trim(), code, 'reset')
+      const trimmed = identifier.trim()
+      const ok = await auth.verifyOtp(channelFor(trimmed), trimmed, code, 'reset')
       if (!ok) {
         setError('Incorrect code. Try again.')
         return

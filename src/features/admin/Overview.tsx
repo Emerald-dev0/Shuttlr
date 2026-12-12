@@ -8,6 +8,8 @@ import { StatusPill } from '@/components/ui/Status'
 import { SkeletonList } from '@/components/ui/Spinner'
 import { formatCompact, formatNaira, formatNumber } from '@/lib/format'
 
+const IS_SUPABASE = import.meta.env.VITE_API_MODE === 'supabase'
+
 export function Overview() {
   const navigate = useNavigate()
   const [snap, setSnap] = useState<OverviewSnapshot | null>(null)
@@ -27,6 +29,8 @@ export function Overview() {
   const week = snap?.week ?? []
   const topRoutes = snap?.topRoutes ?? []
   const maxRoute = Math.max(...topRoutes.map((r) => r.rides), 1)
+  const periodLabel =
+    week.length >= 2 ? `${week[0].day} – ${week[week.length - 1].day}` : 'Last 7 days'
 
   return (
     <div className="mx-auto w-full max-w-[1200px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -49,7 +53,7 @@ export function Overview() {
               icon="people"
               label="Passengers handled"
               value={formatCompact(snap.rides)}
-              hint="Reporting period · 01–07 Dec"
+              hint={IS_SUPABASE ? `Last 7 days · ${periodLabel}` : 'Reporting period · 01–07 Dec'}
               accent
             />
             <StatCard
@@ -92,7 +96,11 @@ export function Overview() {
             </Panel>
 
             {/* most-used routes */}
-            <Panel className="xl:col-span-2" title="Most-used routes" subtitle={`${week.length ? '01 Dec' : ''} – 07 Dec`}>
+            <Panel
+              className="xl:col-span-2"
+              title="Most-used routes"
+              subtitle={IS_SUPABASE ? periodLabel : `${week.length ? '01 Dec' : ''} – 07 Dec`}
+            >
               <ul className="space-y-4">
                 {topRoutes.map((route) => (
                   <li key={route.label}>
@@ -161,7 +169,11 @@ export function Overview() {
               )}
             </Table>
             <p className="mt-3 text-[10px] uppercase tracking-[0.16em] text-faint">
-              Seeded baseline included — figures mix sample data with live activity
+              {IS_SUPABASE
+                ? snap.rides === 0 && snap.revenue === 0
+                  ? 'Live database — no ride or top-up activity recorded in the last 7 days yet'
+                  : 'Live database totals · last 7 days (Africa/Lagos)'
+                : 'Seeded baseline included — figures mix sample data with live activity'}
             </p>
           </Panel>
         </>

@@ -5,6 +5,7 @@
  * but the data never leaves this browser. Reset restores the seed.
  */
 
+import { clearMockSettlements } from '@/services/novac'
 import { buildSeed, type ServerState } from './seed'
 
 const STATE_KEY = 'shuttlr:server:state:v3'
@@ -78,5 +79,6 @@ export async function verifyPassword(state: ServerState, userId: string, passwor
 export async function resetServerState(): Promise<void> {
   localStorage.removeItem(STATE_KEY)
   cache = null
+  clearMockSettlements()
   await loadServerState()
 }

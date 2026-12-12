@@ -186,47 +186,44 @@ describe('offline sync engine (src/services/sync.ts)', () => {
       userId: 'rider-adaeze',
     })
 
-    for (let attempt = 1; attempt <= 4; attempt++) {
+    // Attempts 1–3 stay queued with bumped attempt counter
+    for (let attempt = 1; attempt <= 3; attempt++) {
       const report = await resolveWithFakeTimers(() => runSync('driver-babatunde'), 1000)
       expect(report?.failed).toBe(1)
       expect(actionStore.has(action.id)).toBe(true)
       expect(actionStore.get(action.id)?.attempts).toBe(attempt)
     }
 
-    // On the 5th run (action.attempts === 4 before check), sync drops the poisoned action
+    // 4th failed attempt drops the action per BACKEND_HANDOVER §7 ("drop after 4 failed attempts")
     const finalReport = await resolveWithFakeTimers(() => runSync('driver-babatunde'), 1000)
     expect(finalReport?.failed).toBe(1)
     expect(actionStore.has(action.id)).toBe(false)
   })
 
-  // Known defect: src/services/sync.ts:47-61 tracks failed scan outcomes by array index `i`
-  // (`result.results.forEach((r, i) => ...)`) instead of matching by `r.id` / `action.id`.
-  // When server results arrive out of order, the wrong action is deleted from `actions`.
-  it.fails('matches syncOfflineScans results to queued actions by id, not array index', async () => {
-    const act1 = seedQueuedAction({ kind: 'redeem-offline', qr: 'qr-valid', driverId: 'driver-babatunde', at: 1000 }, 1000)
-    const act2 = seedQueuedAction({ kind: 'redeem-offline', qr: 'qr-bad', driverId: 'driver-babatunde', at: 2000 }, 2000)
+  it('matches syncOfflineScans results to queued actions by id, not array index', async () => {
+    const act1 = seedQueuedAction({ kind: 'redeem-offline', qr: 'qr-unprocessed', driverId: 'driver-babatunde', at: 1000 }, 1000)
+    const act2 = seedQueuedAction({ kind: 'redeem-offline', qr: 'qr-verified', driverId: 'driver-babatunde', at: 2000 }, 2000)
+    seedOfflineScan({ id: 'scan-1', qr: 'qr-unprocessed', result: 'offline-verified', at: 1000 })
+    seedOfflineScan({ id: 'scan-2', qr: 'qr-verified', result: 'offline-verified', at: 2000 })
 
+    // Server returns only act2 at index 0 (out of order / partial response relative to [act1, act2]).
+    // Index-based matching would mistakenly delete act1 and leave act2 queued.
     vi.spyOn(drivers, 'syncOfflineScans').mockResolvedValueOnce({
       synced: 1,
       duplicates: 0,
-      // Reversed order relative to input actions: act2 is invalid, act1 is verified
-      results: [
-        { id: act2.id, outcome: 'invalid' },
-        { id: act1.id, outcome: 'verified' },
-      ],
+      results: [{ id: act2.id, outcome: 'verified' }],
     })
 
-    await runSync('driver-babatunde')
+    const report = await runSync('driver-babatunde')
 
-    // act1 (verified) must be removed; act2 (invalid) must NOT be mistakenly removed as verified
-    expect(actionStore.has(act1.id)).toBe(false)
-    expect(actionStore.has(act2.id)).toBe(true)
+    expect(report).toEqual({ attempted: 2, synced: 1, duplicates: 0, failed: 0 })
+    expect(actionStore.has(act2.id)).toBe(false)
+    expect(scanStore.has('scan-2')).toBe(false)
+    expect(actionStore.has(act1.id)).toBe(true)
+    expect(scanStore.has('scan-1')).toBe(true)
   })
 
-  // Known defect: src/services/sync.ts:51-61 clears ALL scanned QRs from IDB `scans` store
-  // (including `outcome: 'invalid'`), while leaving invalid scans stuck forever in IDB `actions`
-  // with no removal or retry limit, causing UI queue count drift.
-  it.fails('removes invalid scans from every store (not left stuck in actions)', async () => {
+  it('removes invalid scans from every store (not left stuck in actions)', async () => {
     const badAction = seedQueuedAction(
       { kind: 'redeem-offline', qr: 'malformed.qr', driverId: 'driver-babatunde', at: Date.now() },
       Date.now(),
@@ -238,15 +235,14 @@ describe('offline sync engine (src/services/sync.ts)', () => {
       at: Date.now(),
     })
 
-    await resolveWithFakeTimers(() => runSync('driver-babatunde'), 1000)
+    const report = await resolveWithFakeTimers(() => runSync('driver-babatunde'), 1000)
 
+    expect(report).toEqual({ attempted: 1, synced: 0, duplicates: 0, failed: 1 })
     expect(scanStore.has('scan-bad')).toBe(false)
     expect(actionStore.has(badAction.id)).toBe(false)
   })
 
-  // Known defect: src/services/sync.ts:36-78 never processes or removes queued
-  // `mark-notifications-read` actions enqueued by `src/state/notifications.ts:70`.
-  it.fails('drains queued mark-notifications-read actions on reconnect', async () => {
+  it('drains queued mark-notifications-read actions on reconnect', async () => {
     const readAction = seedQueuedAction({ kind: 'mark-notifications-read' }, Date.now())
 
     const report = await resolveWithFakeTimers(() => runSync('driver-babatunde'), 1000)

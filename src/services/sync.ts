@@ -12,7 +12,8 @@ import {
   getQueuedActions,
   removeQueuedAction,
 } from '@/lib/idb'
-import { drivers, wallet } from '@/server/client'
+import { drivers, readPersistedSession, wallet } from '@/server/client'
+import { notifications } from '@/server/notifications'
 
 export interface SyncReport {
   attempted: number
@@ -44,20 +45,27 @@ export async function runSync(driverId?: string): Promise<SyncReport | null> {
         }),
       })
       duplicates = result.duplicates
-      const failedIds = new Set<number>()
-      result.results.forEach((r, i) => {
-        if (r.outcome === 'invalid') failedIds.add(i)
-      })
-      const scannedQrs = new Set(redeemActions.map((a) => (a.payload as { qr: string }).qr))
-      const offlineScans = await getOfflineScans()
-      await clearSyncedScans(offlineScans.filter((s) => scannedQrs.has(s.qr)).map((s) => s.id))
-      for (const [i, action] of redeemActions.entries()) {
-        if (!failedIds.has(i)) {
-          await removeQueuedAction(action.id)
-          synced += 1
-        } else {
-          failed += 1
+      // Match outcomes strictly by action id (never by array index).
+      const outcomeById = new Map(result.results.map((r) => [r.id, r.outcome]))
+      const clearedQrs = new Set<string>()
+      for (const action of redeemActions) {
+        const outcome = outcomeById.get(action.id)
+        if (!outcome) {
+          // Server omitted this action (e.g. partial batch) — keep queued for retry.
+          continue
         }
+        const qr = (action.payload as Extract<typeof action.payload, { kind: 'redeem-offline' }>).qr
+        await removeQueuedAction(action.id)
+        clearedQrs.add(qr)
+        if (outcome === 'invalid') {
+          failed += 1
+        } else {
+          synced += 1
+        }
+      }
+      if (clearedQrs.size > 0) {
+        const offlineScans = await getOfflineScans()
+        await clearSyncedScans(offlineScans.filter((s) => clearedQrs.has(s.qr)).map((s) => s.id))
       }
     }
 
@@ -69,8 +77,32 @@ export async function runSync(driverId?: string): Promise<SyncReport | null> {
         await removeQueuedAction(action.id)
         synced += 1
       } catch {
+        const nextAttempts = action.attempts + 1
         await bumpAttempt(action.id)
-        if (action.attempts >= 4) await removeQueuedAction(action.id)
+        // BACKEND_HANDOVER §7: "bumpAttempt + drop after 4 failed attempts."
+        if (nextAttempts >= 4) await removeQueuedAction(action.id)
+        failed += 1
+      }
+    }
+
+    // 3) Queued notification read-state updates
+    const persistedUserId = readPersistedSession()?.userId
+    for (const action of actions) {
+      if (action.payload.kind !== 'mark-notifications-read') continue
+      const uid = action.payload.userId ?? persistedUserId ?? driverId
+      if (!uid) continue
+      try {
+        if (action.payload.notificationId) {
+          await notifications.markRead(uid, action.payload.notificationId)
+        } else {
+          await notifications.markAllRead(uid)
+        }
+        await removeQueuedAction(action.id)
+        synced += 1
+      } catch {
+        const nextAttempts = action.attempts + 1
+        await bumpAttempt(action.id)
+        if (nextAttempts >= 4) await removeQueuedAction(action.id)
         failed += 1
       }
     }

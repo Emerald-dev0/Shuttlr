@@ -235,11 +235,7 @@ function registerGoldenPathSuite(mode: 'mock' | 'supabase') {
     expect(duplicate.outcome).toBe('already-used')
   })
 
-  // Known defect in mock mode: `src/server/admin.mock.ts:24-332` does not check
-  // session role on admin methods (unlike Postgres RPCs which enforce `is_admin()`).
-  // Marked `it.fails` in mock mode; asserts full UNAUTHORIZED rejection in supabase mode.
-  const adminAuthzTest = isMock ? it.fails : it
-  adminAuthzTest(`[${mode}] admin endpoint rejects rider with UNAUTHORIZED (403 contract)`, async () => {
+  it(`[${mode}] admin endpoint rejects rider with UNAUTHORIZED (403 contract)`, async () => {
     await run(() => auth.logIn({ identifier: 'adaeze@shuttle.campus', password: 'demo1234' }))
     await expect(run(() => admin.overview())).rejects.toMatchObject({
       name: 'ApiError',

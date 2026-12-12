@@ -13,7 +13,9 @@ const VERIFICATION_TONE = {
   rejected: 'danger',
 } as const
 
-/** Roster of seeded + registered drivers, with verification states. */
+const IS_SUPABASE = import.meta.env.VITE_API_MODE === 'supabase'
+
+/** Roster of drivers, with verification states. */
 export function Drivers() {
   const [drivers, setDrivers] = useState<DriverProfile[] | null>(null)
   const [loading, setLoading] = useState(true)
@@ -53,7 +55,13 @@ export function Drivers() {
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3 xl:grid-cols-3">
-            <StatCard icon="users" label="All drivers" value={drivers.length} hint="Seeded + registered" accent />
+            <StatCard
+              icon="users"
+              label="All drivers"
+              value={drivers.length}
+              hint={IS_SUPABASE ? 'Registered in database' : 'Seeded + registered'}
+              accent
+            />
             <StatCard icon="busFront" label="On a bus today" value={onDuty} hint="Active daily engagements" />
             <StatCard icon="userCheck" label="Applications pending" value={pending} hint="Awaiting transport team review" />
           </div>
@@ -85,7 +93,9 @@ export function Drivers() {
               ))}
             </Table>
             <p className="mt-3 text-[10px] uppercase tracking-[0.16em] text-faint">
-              {formatNumber(verified)} verified · demo roster seeded for operations review
+              {IS_SUPABASE
+                ? `${formatNumber(verified)} verified driver${verified === 1 ? '' : 's'} on file`
+                : `${formatNumber(verified)} verified · demo roster seeded for operations review`}
             </p>
           </Panel>
         </>

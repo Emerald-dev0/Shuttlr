@@ -3,11 +3,10 @@
  * Keeps state isolated between tests without modifying production code.
  */
 import { vi } from 'vitest'
-import { mutateServer, resetServerState } from '@/server/db'
+import { resetServerState } from '@/server/db'
 
 const SESSION_KEY = 'shuttlr:session'
 const realSetTimeout = globalThis.setTimeout
-let paymentCounterOffset = 1000
 
 /**
  * Enable fake timers for `setTimeout`/`clearTimeout`/`Date` only, leaving
@@ -19,18 +18,12 @@ export function useMockFakeTimers(): void {
 }
 
 /**
- * Reset the in-memory + localStorage mock backend and clear any persisted session.
- * Also advances `meta.counters.payment` to a fresh range so the module-level
- * `pendingSettlements` Map in `src/services/novac.ts` cannot collide with
- * references settled by earlier tests.
+ * Reset the in-memory + localStorage mock backend (including mock Novac
+ * settlements via `resetServerState`) and clear any persisted session.
  */
 export async function resetMockBackend(): Promise<void> {
   localStorage.removeItem(SESSION_KEY)
   await resetServerState()
-  paymentCounterOffset += 100
-  await mutateServer((state) => {
-    state.meta.counters.payment = paymentCounterOffset
-  })
 }
 
 /**

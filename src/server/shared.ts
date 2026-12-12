@@ -114,7 +114,12 @@ export async function resumeSession(): Promise<SessionProfile | null> {
     persistSession(null)
     return null
   }
-  return profileFor(record.userId, record.role)
+  const profile = await profileFor(record.userId, record.role)
+  if (!profile || (profile.role === 'rider' && profile.status === 'frozen')) {
+    persistSession(null)
+    return null
+  }
+  return profile
 }
 
 export type ServerState = Awaited<ReturnType<typeof loadServerState>>
@@ -156,9 +161,8 @@ export const pushTx = (
   userId: string,
   tx: Omit<WalletTransaction, 'id' | 'at'> & { at?: number },
 ): WalletTransaction => {
-  void userId
   const record: WalletTransaction = { ...tx, id: newId('tx'), at: tx.at ?? Date.now() }
-  state.transactions.unshift(record)
+  state.transactions.unshift({ ...record, userId })
   return record
 }
 

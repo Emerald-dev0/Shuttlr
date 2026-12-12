@@ -15,6 +15,8 @@ interface DemandData {
   byRoute: { label: string; value: number }[]
 }
 
+const IS_SUPABASE = import.meta.env.VITE_API_MODE === 'supabase'
+
 export function Demand() {
   const [data, setData] = useState<DemandData | null>(null)
   const [loading, setLoading] = useState(true)
@@ -31,6 +33,10 @@ export function Demand() {
   }, [])
 
   const maxRoute = Math.max(...(data?.byRoute.map((r) => r.value) ?? [1]))
+  const periodLabel =
+    data && data.week.length >= 2
+      ? `${data.week[0].day} – ${data.week[data.week.length - 1].day}`
+      : 'Last 7 days'
 
   return (
     <div className="mx-auto w-full max-w-[1200px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -39,7 +45,7 @@ export function Demand() {
         subtitle="See when campus shuttle demand peaks and where routes are busiest."
         right={
           <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.14em] text-muted">
-            01–07 Dec · This period
+            {IS_SUPABASE ? `${periodLabel} · Last 7 days` : '01–07 Dec · This period'}
           </span>
         }
       />
@@ -53,20 +59,24 @@ export function Demand() {
               icon="people"
               label="Passengers handled"
               value={formatCompact(data.passengers)}
-              hint="Reporting period · 01–07 Dec"
+              hint={IS_SUPABASE ? `Last 7 days · ${periodLabel}` : 'Reporting period · 01–07 Dec'}
               accent
             />
             <StatCard
               icon="clock"
               label="Peak travel hours"
-              value={data.peakWindow}
-              hint="15-minute booking windows"
+              value={
+                IS_SUPABASE && data.rides === 0
+                  ? 'Not available'
+                  : data.peakWindow || 'Not available'
+              }
+              hint="Busiest boarding window"
             />
             <StatCard
               icon="chartBar"
               label="Peak route share"
-              value={`${data.peakShare}%`}
-              hint="Of commuters on top routes"
+              value={IS_SUPABASE && data.rides === 0 ? 'Not available' : `${data.peakShare}%`}
+              hint="Of commuters in peak window"
             />
           </div>
 
@@ -74,7 +84,11 @@ export function Demand() {
             <Panel className="xl:col-span-3" title="Peak travel hours" subtitle="Rides by departure hour · Mon–Fri">
               <Bars data={data.peakHours} height={180} />
             </Panel>
-            <Panel className="xl:col-span-2" title="Most-used routes" subtitle="Top corridor · 01–07 Dec">
+            <Panel
+              className="xl:col-span-2"
+              title="Most-used routes"
+              subtitle={IS_SUPABASE ? `Top corridors · ${periodLabel}` : 'Top corridor · 01–07 Dec'}
+            >
               <ul className="space-y-4">
                 {data.byRoute.map((route) => (
                   <li key={route.label}>
@@ -85,6 +99,9 @@ export function Demand() {
                     <Meter value={route.value} max={maxRoute} className="mt-1.5" />
                   </li>
                 ))}
+                {data.byRoute.length === 0 && (
+                  <li className="text-caption">No route demand recorded in this period.</li>
+                )}
               </ul>
             </Panel>
           </div>
@@ -98,7 +115,14 @@ export function Demand() {
                 height={170}
               />
             </Panel>
-            <Panel title="Revenue by route" subtitle="Booking value per route, this period">
+            <Panel
+              title="Revenue by route"
+              subtitle={
+                IS_SUPABASE
+                  ? 'Derived at ₦100 base fare per recorded ride'
+                  : 'Booking value per route, this period'
+              }
+            >
               <ul className="space-y-4">
                 {data.byRoute.slice(0, 3).map((route) => (
                   <li key={route.label}>
@@ -109,11 +133,18 @@ export function Demand() {
                     <Meter value={route.value} max={maxRoute} className="mt-1.5" />
                   </li>
                 ))}
+                {data.byRoute.length === 0 && (
+                  <li className="text-caption">No route data available yet.</li>
+                )}
               </ul>
             </Panel>
           </div>
           <p className="mt-3 text-[10px] uppercase tracking-[0.16em] text-faint">
-            Sample data mixed with live ledger activity
+            {IS_SUPABASE
+              ? data.rides === 0
+                ? 'Live database — no ride demand recorded in the last 7 days yet'
+                : 'Live database aggregates · last 7 days (Africa/Lagos)'
+              : 'Sample data mixed with live ledger activity'}
           </p>
         </>
       )}

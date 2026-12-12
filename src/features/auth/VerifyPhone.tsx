@@ -28,13 +28,21 @@ export function VerifyPhone() {
   // flow is honest about being simulated.
   useEffect(() => {
     let cancelled = false
-    auth.requestOtp('phone', phone ?? '').then((res) => {
-      if (!cancelled) {
-        setDemoCode(res.demoCode)
-        setSentAt(Date.now())
-        setCooldown(COOLDOWN_SECONDS)
-      }
-    })
+    auth
+      .requestOtp('phone', phone ?? '')
+      .then((res) => {
+        if (!cancelled) {
+          setDemoCode(res.demoCode)
+          setSentAt(Date.now())
+          setCooldown(COOLDOWN_SECONDS)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setError('Could not send verification code. Tap resend to try again.')
+          setCooldown(0)
+        }
+      })
     return () => {
       cancelled = true
     }
@@ -98,7 +106,7 @@ export function VerifyPhone() {
     <AuthLayout
       micro="Verify your phone · Step 1 of 2"
       title="Check your phone."
-      subtitle={`We texted a 6-digit code to ${masked}. It expires in 10 minutes.`}
+      subtitle={`We texted a 6-digit code to ${masked}. It expires in 5 minutes.`}
     >
       <form onSubmit={handleVerify} className="flex h-full flex-col gap-5" noValidate>
         {error && <InlineError>{error}</InlineError>}

@@ -67,7 +67,11 @@ export const useNotifications = create<NotificationStore>((set, get) => ({
     if (isOnline()) {
       await notifications.markRead(userId, id).catch(() => undefined)
     } else {
-      await enqueueAction({ kind: 'mark-notifications-read' }).catch(() => undefined)
+      await enqueueAction({
+        kind: 'mark-notifications-read',
+        userId,
+        notificationId: id,
+      }).catch(() => undefined)
     }
   },
 

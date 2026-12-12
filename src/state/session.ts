@@ -59,8 +59,8 @@ export const useSession = create<SessionStore>((set, get) => ({
     set({ signingIn: true, error: null })
     try {
       const rider = await auth.signUp(input)
-      // signing up does NOT create a session-less dead-end; caller routes to verify
-      set({ signingIn: false })
+      // Populate profile so <RequireRole role="rider"> allows /verify-phone & /profile-setup.
+      set({ profile: rider, signingIn: false })
       return rider
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not create your account'

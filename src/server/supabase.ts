@@ -7,6 +7,8 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { ApiError, type ApiErrorCode, type Session } from './shared'
 import { verifySerializedCredentialWithKeys } from './crypto'
+import { DEFAULT_PREFS } from './notifications.shared'
+import { getMeta, setMeta } from '@/lib/idb'
 import type {
   AdminProfile,
   Bus,
@@ -35,27 +37,44 @@ import type {
 /* Client + error mapping (plan §7.2)                                  */
 /* ------------------------------------------------------------------ */
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined
-const ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
-
 let client: SupabaseClient | null = null
 function sb(): SupabaseClient {
-  if (!SUPABASE_URL || !ANON_KEY) {
+  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined
+  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
+  if (!supabaseUrl || !anonKey) {
     throw new ApiError(
       'INVALID',
       'Supabase env not configured (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY)',
     )
   }
-  client ??= createClient(SUPABASE_URL, ANON_KEY, {
+  client ??= createClient(supabaseUrl, anonKey, {
     auth: { persistSession: true, autoRefreshToken: true },
   })
   return client
 }
 
+function isDeviceOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false
+}
+
 function online(): void {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  if (isDeviceOffline()) {
     throw new ApiError('OFFLINE', 'You are offline')
   }
+}
+
+const NETWORK_ERROR_RE =
+  /failed to fetch|networkerror|load failed|fetch failed|failed to send a request|network request failed|econnrefused|enotfound|err_internet_disconnected/i
+
+function isNetworkError(err: unknown): boolean {
+  if (isDeviceOffline()) return true
+  if (err instanceof ApiError) return err.code === 'OFFLINE'
+  if (!err || typeof err !== 'object') return false
+  const e = err as { name?: string; message?: string; status?: number }
+  if (e.name === 'FunctionsFetchError' || e.name === 'AuthRetryableFetchError') return true
+  if (e.status === 0) return true
+  if (typeof e.message === 'string' && NETWORK_ERROR_RE.test(e.message)) return true
+  return false
 }
 
 const KNOWN_CODES: ApiErrorCode[] = [
@@ -63,7 +82,10 @@ const KNOWN_CODES: ApiErrorCode[] = [
   'FROZEN', 'INSUFFICIENT', 'EXPIRED', 'RATE_LIMITED',
 ]
 
-function toApiError(err: { message?: string; details?: string | null; code?: string }): ApiError {
+function toApiError(err: { message?: string; details?: string | null; code?: string; name?: string }): ApiError {
+  if (isNetworkError(err)) {
+    return new ApiError('OFFLINE', 'You are offline. Check your connection and try again.')
+  }
   const raw = typeof err?.details === 'string' ? err.details : ''
   const code = (KNOWN_CODES.includes(raw as ApiErrorCode) ? raw : undefined)
     ?? (err?.code === '23505' ? 'CONFLICT' : undefined)
@@ -73,39 +95,66 @@ function toApiError(err: { message?: string; details?: string | null; code?: str
 
 async function rpc<T = any>(fn: string, args: Record<string, unknown> = {}): Promise<T> {
   online()
-  const { data, error } = await sb().rpc(fn, args)
-  if (error) throw toApiError(error)
-  return data as T
+  try {
+    const { data, error } = await sb().rpc(fn, args)
+    if (error) throw toApiError(error)
+    return data as T
+  } catch (err) {
+    if (err instanceof ApiError) throw err
+    if (isNetworkError(err)) {
+      throw new ApiError('OFFLINE', 'You are offline. Check your connection and try again.')
+    }
+    throw err
+  }
 }
 
 async function callEdge<T = any>(name: string, body: Record<string, unknown>): Promise<T> {
   online()
-  const { data, error } = await sb().functions.invoke(name, { body })
-  if (error) {
-    let code: ApiErrorCode = 'INVALID'
-    let message = error.message || 'Request failed'
-    try {
-      const ctx = (error as { context?: Response }).context
-      if (ctx) {
-        const parsed = (await ctx.clone().json()) as { code?: string; message?: string }
-        if (parsed.code && KNOWN_CODES.includes(parsed.code as ApiErrorCode)) {
-          code = parsed.code as ApiErrorCode
-        }
-        if (parsed.message) message = parsed.message
+  try {
+    const { data, error } = await sb().functions.invoke(name, { body })
+    if (error) {
+      if (isNetworkError(error)) {
+        throw new ApiError('OFFLINE', 'You are offline. Check your connection and try again.')
       }
-    } catch {
-      /* keep defaults */
+      let code: ApiErrorCode = 'INVALID'
+      let message = error.message || 'Request failed'
+      try {
+        const ctx = (error as { context?: Response }).context
+        if (ctx) {
+          const parsed = (await ctx.clone().json()) as { code?: string; message?: string }
+          if (parsed.code && KNOWN_CODES.includes(parsed.code as ApiErrorCode)) {
+            code = parsed.code as ApiErrorCode
+          }
+          if (parsed.message) message = parsed.message
+        }
+      } catch {
+        /* keep defaults */
+      }
+      throw new ApiError(code, message)
     }
-    throw new ApiError(code, message)
+    return data as T
+  } catch (err) {
+    if (err instanceof ApiError) throw err
+    if (isNetworkError(err)) {
+      throw new ApiError('OFFLINE', 'You are offline. Check your connection and try again.')
+    }
+    throw err
   }
-  return data as T
 }
 
 async function select<T = any>(table: string, query: string): Promise<T[]> {
   online()
-  const { data, error } = await sb().from(table).select(query)
-  if (error) throw toApiError(error)
-  return (data ?? []) as T[]
+  try {
+    const { data, error } = await sb().from(table).select(query)
+    if (error) throw toApiError(error)
+    return (data ?? []) as T[]
+  } catch (err) {
+    if (err instanceof ApiError) throw err
+    if (isNetworkError(err)) {
+      throw new ApiError('OFFLINE', 'You are offline. Check your connection and try again.')
+    }
+    throw err
+  }
 }
 
 /** PostgREST select with filters, as a promise chain built by the caller. */
@@ -140,18 +189,54 @@ function adminDto(r: Row): AdminProfile {
   return { id: r.id, role: 'admin', fullName: r.full_name, email: r.email, title: r.title ?? '' }
 }
 
+interface ProfileLookupResult {
+  profile: SessionProfile
+  frozen: boolean
+}
+
+async function fetchProfileRecord(authId: string): Promise<ProfileLookupResult | null> {
+  try {
+    const rider = await from('riders').select('*').eq('auth_id', authId).maybeSingle()
+    if (rider.error) throw toApiError(rider.error)
+    if (rider.data) {
+      const row = rider.data as Row
+      return { profile: riderDto(row), frozen: row.status === 'frozen' }
+    }
+    const driver = await from('drivers').select('*').eq('auth_id', authId).maybeSingle()
+    if (driver.error) throw toApiError(driver.error)
+    if (driver.data) {
+      const row = driver.data as Row
+      return { profile: driverDto(row), frozen: row.status === 'frozen' }
+    }
+    const admin = await from('admins').select('*').eq('auth_id', authId).maybeSingle()
+    if (admin.error) throw toApiError(admin.error)
+    if (admin.data) {
+      return { profile: adminDto(admin.data as Row), frozen: false }
+    }
+    return null
+  } catch (err) {
+    if (err instanceof ApiError) throw err
+    if (isNetworkError(err)) {
+      throw new ApiError('OFFLINE', 'You are offline. Check your connection and try again.')
+    }
+    throw err
+  }
+}
+
 async function fetchProfile(authId: string): Promise<SessionProfile | null> {
-  const rider = await from('riders').select('*').eq('auth_id', authId).maybeSingle()
-  if (!rider.error && rider.data) return riderDto(rider.data as Row)
-  const driver = await from('drivers').select('*').eq('auth_id', authId).maybeSingle()
-  if (!driver.error && driver.data) return driverDto(driver.data as Row)
-  const admin = await from('admins').select('*').eq('auth_id', authId).maybeSingle()
-  if (!admin.error && admin.data) return adminDto(admin.data as Row)
-  return null
+  const found = await fetchProfileRecord(authId)
+  return found?.profile ?? null
 }
 
 const MIRROR_KEY = 'shuttlr:session'
-function writeMirror(accessToken: string, expiresAtSec: number, profile: SessionProfile) {
+const PROFILE_CACHE_KEY = 'shuttlr:profile'
+
+function writeMirror(
+  accessToken: string,
+  expiresAtSec: number,
+  profile: SessionProfile,
+  authId?: string,
+) {
   try {
     const session: Session = {
       token: accessToken,
@@ -161,13 +246,33 @@ function writeMirror(accessToken: string, expiresAtSec: number, profile: Session
       expiresAt: expiresAtSec * 1000,
     }
     localStorage.setItem(MIRROR_KEY, JSON.stringify(session))
+    localStorage.setItem(
+      PROFILE_CACHE_KEY,
+      JSON.stringify({ authId: authId ?? null, profile }),
+    )
   } catch {
     /* storage unavailable — session still lives in supabase-js storage */
   }
 }
+
+function readCachedProfile(expectedAuthId?: string): SessionProfile | null {
+  try {
+    const raw = localStorage.getItem(PROFILE_CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { authId?: string | null; profile?: SessionProfile }
+    if (!parsed?.profile) return null
+    if (expectedAuthId && parsed.authId && parsed.authId !== expectedAuthId) return null
+    if (parsed.profile.role === 'rider' && parsed.profile.status === 'frozen') return null
+    return parsed.profile
+  } catch {
+    return null
+  }
+}
+
 function clearMirror() {
   try {
     localStorage.removeItem(MIRROR_KEY)
+    localStorage.removeItem(PROFILE_CACHE_KEY)
   } catch {
     /* ignore */
   }
@@ -196,16 +301,29 @@ export async function resumeSession(): Promise<SessionProfile | null> {
       clearMirror()
       return null
     }
-    const profile = await fetchProfile(session.user.id)
-    if (!profile) {
+    // Never sign out a user merely because the device is offline on reload.
+    if (isDeviceOffline()) {
+      return readCachedProfile(session.user.id)
+    }
+    let record: ProfileLookupResult | null
+    try {
+      record = await fetchProfileRecord(session.user.id)
+    } catch (err) {
+      if (isNetworkError(err)) {
+        return readCachedProfile(session.user.id)
+      }
+      return readCachedProfile(session.user.id)
+    }
+    if (!record || record.frozen) {
       await sb().auth.signOut()
       clearMirror()
       return null
     }
-    writeMirror(session.access_token, session.expires_at ?? 0, profile)
-    return profile
+    writeMirror(session.access_token, session.expires_at ?? 0, record.profile, session.user.id)
+    void prefetchPublicKeys()
+    return record.profile
   } catch {
-    return null
+    return isDeviceOffline() ? readCachedProfile() : null
   }
 }
 
@@ -228,17 +346,21 @@ async function currentProfileId(): Promise<string> {
 
 let resetGrantToken: string | null = null
 
-async function completeLogin(profile: SessionProfile): Promise<SessionProfile> {
-  if (profile.role === 'rider' && profile.status === 'frozen') {
+async function completeLogin(
+  record: ProfileLookupResult,
+  authId: string,
+): Promise<SessionProfile> {
+  if (record.frozen) {
     await sb().auth.signOut()
     clearMirror()
     throw new ApiError('FROZEN', 'This account is frozen. Contact support to restore access.')
   }
   const { data } = await sb().auth.getSession()
   if (data.session) {
-    writeMirror(data.session.access_token, data.session.expires_at ?? 0, profile)
+    writeMirror(data.session.access_token, data.session.expires_at ?? 0, record.profile, authId)
   }
-  return profile
+  void prefetchPublicKeys()
+  return record.profile
 }
 
 export const auth = {
@@ -275,17 +397,31 @@ export const auth = {
     const available = await rpc<boolean>('username_available', { p_username: username })
     if (!available) throw new ApiError('CONFLICT', 'That username is taken')
 
-    const { data, error } = await sb().auth.signUp({
-      email,
-      password: input.password,
-      options: {
-        data: {
-          role: 'rider', full_name: input.fullName.trim(), username,
-          phone: digits(input.phone),
+    let data: { user: { id: string } | null; session: { access_token: string; expires_at?: number } | null }
+    let error: { message: string; name?: string; status?: number } | null
+    try {
+      const res = await sb().auth.signUp({
+        email,
+        password: input.password,
+        options: {
+          data: {
+            role: 'rider', full_name: input.fullName.trim(), username,
+            phone: digits(input.phone),
+          },
         },
-      },
-    })
+      })
+      data = res.data
+      error = res.error
+    } catch (err) {
+      if (isNetworkError(err)) {
+        throw new ApiError('OFFLINE', 'You are offline. Check your connection and try again.')
+      }
+      throw err
+    }
     if (error) {
+      if (isNetworkError(error)) {
+        throw new ApiError('OFFLINE', 'You are offline. Check your connection and try again.')
+      }
       if (/already|registered|exists/i.test(error.message)) {
         throw new ApiError('CONFLICT', 'An account with this email already exists')
       }
@@ -294,7 +430,13 @@ export const auth = {
     const userId = data.user?.id
     if (userId) {
       const profile = await fetchProfile(userId)
-      if (profile?.role === 'rider') return profile
+      if (profile?.role === 'rider') {
+        if (data.session) {
+          writeMirror(data.session.access_token, data.session.expires_at ?? 0, profile, userId)
+        }
+        void prefetchPublicKeys()
+        return profile
+      }
     }
     // Email-confirmation flow (prod): session may not exist yet, so the
     // profile row is not readable under RLS. Synthesized placeholder; the
@@ -316,21 +458,36 @@ export const auth = {
     online()
     const identifier = input.identifier.trim()
     const byEmail = identifier.includes('@')
-    const { data, error } = byEmail
-      ? await sb().auth.signInWithPassword({ email: identifier.toLowerCase(), password: input.password })
-      : await sb().auth.signInWithPassword({ phone: digits(identifier), password: input.password })
+    let data: { user: { id: string } | null }
+    let error: { message?: string; name?: string; status?: number } | null
+    try {
+      const res = byEmail
+        ? await sb().auth.signInWithPassword({ email: identifier.toLowerCase(), password: input.password })
+        : await sb().auth.signInWithPassword({ phone: digits(identifier), password: input.password })
+      data = res.data
+      error = res.error
+    } catch (err) {
+      if (isNetworkError(err)) {
+        throw new ApiError('OFFLINE', 'You are offline. Check your connection and try again.')
+      }
+      throw err
+    }
     if (error || !data.user) {
+      if (error && isNetworkError(error)) {
+        throw new ApiError('OFFLINE', 'You are offline. Check your connection and try again.')
+      }
       if (/ban/i.test(error?.message ?? '')) {
         throw new ApiError('FROZEN', 'This account is frozen. Contact support to restore access.')
       }
       throw new ApiError('UNAUTHORIZED', 'Incorrect password')
     }
-    const profile = await fetchProfile(data.user.id)
-    if (!profile) {
+    const record = await fetchProfileRecord(data.user.id)
+    if (!record) {
       await sb().auth.signOut()
+      clearMirror()
       throw new ApiError('UNAUTHORIZED', 'No account matches those details')
     }
-    return completeLogin(profile)
+    return completeLogin(record, data.user.id)
   },
 
   async completeProfile(input: {
@@ -369,17 +526,11 @@ export const auth = {
     } catch {
       /* status is frozen in DB (RPCs re-check); ban is defence-in-depth */
     }
+    await sb().auth.signOut().catch(() => undefined)
+    clearMirror()
   },
-
-  async unfreezeAccount(_userId: string): Promise<void> {
-    await rpc('unfreeze_account', {})
-    try {
-      const authId = await currentAuthId()
-      await callEdge('driver-provision', { action: 'unban-user', authId })
-    } catch {
-      /* unban is admin-gated in Edge; status restoration is the RPC above */
-    }
-  },
+  // Locked policy (HANDOVER §1 #7 & §2): unfreeze is admin/support-only after
+  // identity verification; no client-callable unfreezeAccount method is exposed.
 }
 
 /* ------------------------------------------------------------------ */
@@ -411,14 +562,34 @@ function txDto(t: Row): WalletTransaction {
   }
 }
 
+function toEpochMs(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string') return ms(value)
+  return 0
+}
+
+/**
+ * Maps either a snake_case Postgres `payments` row or an already-mapped
+ * camelCase `PaymentIntent` returned by the `payments` Edge Function.
+ */
 function paymentDto(p: Row): PaymentIntent {
+  const reference = typeof p.reference === 'string' ? p.reference : p.internal_ref
+  const authorizationUrl = p.authorizationUrl ?? p.authorization_url
+  const createdAt = p.createdAt !== undefined ? toEpochMs(p.createdAt) : ms(p.created_at)
+  const settledRaw = p.settledAt !== undefined ? p.settledAt : p.settled_at
+  const settledAt = settledRaw ? toEpochMs(settledRaw) : 0
+  const failureReason = p.failureReason ?? p.failure_reason
   return {
-    id: p.id, provider: 'novac', purpose: p.purpose, amount: p.amount,
-    status: p.status, reference: p.internal_ref,
-    ...(p.authorization_url ? { authorizationUrl: p.authorization_url } : {}),
-    createdAt: ms(p.created_at),
-    ...(p.settled_at ? { settledAt: ms(p.settled_at) } : {}),
-    ...(p.failure_reason ? { failureReason: p.failure_reason } : {}),
+    id: p.id,
+    provider: 'novac',
+    purpose: p.purpose,
+    amount: p.amount,
+    status: p.status,
+    reference,
+    ...(authorizationUrl ? { authorizationUrl } : {}),
+    createdAt,
+    ...(settledAt ? { settledAt } : {}),
+    ...(failureReason ? { failureReason } : {}),
   }
 }
 
@@ -554,7 +725,10 @@ export const wallet = {
     } catch {
       /* ignore */
     }
-    return paymentDto(data)
+    const intent = paymentDto(data)
+    return data.gatewayReference
+      ? ({ ...intent, gatewayReference: data.gatewayReference } as PaymentIntent)
+      : intent
   },
 
   async confirmTopUp(userId: string, paymentId: string): Promise<{
@@ -740,31 +914,104 @@ export const rides = {
 /* Drivers                                                             */
 /* ------------------------------------------------------------------ */
 
-async function loadPublicKeys(): Promise<Record<string, JsonWebKey>> {
+const SIGNING_KEYS_STORAGE_KEY = 'shuttlr:signing-keys'
+const SIGNING_KEYS_META_KEY = 'signing-keys'
+const SIGNING_KEYS_TTL_MS = 3_600_000
+
+interface CachedSigningKeys {
+  at: number
+  keys: Record<string, JsonWebKey>
+}
+
+async function readCachedSigningKeys(): Promise<CachedSigningKeys | null> {
   try {
-    const raw = localStorage.getItem('shuttlr:signing-keys')
+    const raw = localStorage.getItem(SIGNING_KEYS_STORAGE_KEY)
     if (raw) {
-      const parsed = JSON.parse(raw) as { at: number; keys: Record<string, JsonWebKey> }
-      if (Date.now() - parsed.at < 3_600_000) return parsed.keys
+      const parsed = JSON.parse(raw) as CachedSigningKeys
+      if (parsed && parsed.keys && Object.keys(parsed.keys).length > 0) {
+        return parsed
+      }
     }
   } catch {
-    /* refetch below */
+    /* try IndexedDB fallback */
   }
-  const data = await callEdge<{ keys: Array<{ kid: string; publicKeyJwk: JsonWebKey }> }>(
-    'keys-current', {},
-  ).catch(async () => {
-    const { data, error } = await sb().functions.invoke('keys-current', { body: {} })
-    if (error) throw toApiError(error)
-    return data as { keys: Array<{ kid: string; publicKeyJwk: JsonWebKey }> }
-  })
-  const keys: Record<string, JsonWebKey> = {}
-  for (const k of data.keys ?? []) keys[k.kid] = k.publicKeyJwk
   try {
-    localStorage.setItem('shuttlr:signing-keys', JSON.stringify({ at: Date.now(), keys }))
+    if (typeof indexedDB !== 'undefined') {
+      const fromIdb = await getMeta<CachedSigningKeys>(SIGNING_KEYS_META_KEY)
+      if (fromIdb && fromIdb.keys && Object.keys(fromIdb.keys).length > 0) {
+        return fromIdb
+      }
+    }
   } catch {
-    /* ignore */
+    /* IndexedDB unavailable */
+  }
+  return null
+}
+
+async function persistSigningKeys(entry: CachedSigningKeys): Promise<void> {
+  try {
+    localStorage.setItem(SIGNING_KEYS_STORAGE_KEY, JSON.stringify(entry))
+  } catch {
+    /* ignore localStorage quota errors */
+  }
+  try {
+    if (typeof indexedDB !== 'undefined') {
+      await setMeta(SIGNING_KEYS_META_KEY, entry)
+    }
+  } catch {
+    /* ignore IDB errors in non-browser/test environments */
+  }
+}
+
+async function fetchAndCachePublicKeys(): Promise<Record<string, JsonWebKey>> {
+  const data = await callEdge<{ keys: Array<{ kid: string; publicKeyJwk: JsonWebKey }> }>(
+    'keys-current',
+    {},
+  )
+  const keys: Record<string, JsonWebKey> = {}
+  for (const k of data.keys ?? []) {
+    if (k?.kid && k?.publicKeyJwk) keys[k.kid] = k.publicKeyJwk
+  }
+  if (Object.keys(keys).length > 0) {
+    await persistSigningKeys({ at: Date.now(), keys })
   }
   return keys
+}
+
+async function prefetchPublicKeys(): Promise<void> {
+  if (isDeviceOffline()) return
+  try {
+    const cached = await readCachedSigningKeys()
+    if (cached && Date.now() - cached.at < SIGNING_KEYS_TTL_MS) return
+    await fetchAndCachePublicKeys()
+  } catch {
+    /* best-effort prefetch — stale cache remains intact */
+  }
+}
+
+async function loadPublicKeys(opts: { allowStaleOffline?: boolean } = {}): Promise<Record<string, JsonWebKey>> {
+  const cached = await readCachedSigningKeys()
+  if (cached && Date.now() - cached.at < SIGNING_KEYS_TTL_MS) {
+    return cached.keys
+  }
+  // Stale-while-offline fallback: never fail offline verification just because the
+  // 1-hour refresh TTL elapsed while disconnected (plan §8.6, §9.4).
+  if (isDeviceOffline()) {
+    if (opts.allowStaleOffline && cached) return cached.keys
+    throw new ApiError(
+      'OFFLINE',
+      'Signing keys are not cached on this device yet. Connect online once before scanning offline.',
+    )
+  }
+  try {
+    const fresh = await fetchAndCachePublicKeys()
+    if (Object.keys(fresh).length > 0) return fresh
+    if (opts.allowStaleOffline && cached) return cached.keys
+    return fresh
+  } catch (err) {
+    if (opts.allowStaleOffline && cached) return cached.keys
+    throw err
+  }
 }
 
 export const drivers = {
@@ -786,6 +1033,7 @@ export const drivers = {
 
   async dashboard(driverId: string): Promise<DriverDashboard> {
     online()
+    void prefetchPublicKeys()
     const agg = await rpc<{ trips_today: number; earnings_today: number; history_count: number }>(
       'driver_dashboard', {},
     )
@@ -847,6 +1095,7 @@ export const drivers = {
     passengers?: number
   }> {
     void input.driverId
+    void prefetchPublicKeys()
     const res = await callEdge<{
       outcome: 'accepted' | 'already-used' | 'expired' | 'rejected' | 'invalid'
       message: string
@@ -888,9 +1137,9 @@ export const drivers = {
     payload?: { tid: string; from: string; to: string; pax: number; scope: string }
     message: string
   }> {
-    online()
     void input.driverId
-    const keys = await loadPublicKeys()
+    // Device-local verification only (plan §8.6, §9.4): NEVER call online() here.
+    const keys = await loadPublicKeys({ allowStaleOffline: true })
     const result = await verifySerializedCredentialWithKeys(input.qr, keys)
     if (!result.ok || !result.payload) {
       if (result.payload && result.reason === 'expired') {
@@ -900,12 +1149,12 @@ export const drivers = {
     }
     const p = result.payload
     const payload = { tid: p.tid, from: p.from, to: p.to, pax: p.pax, scope: p.scope }
-    if (input.localConsumedIds.includes(p.tid)) {
-      return { outcome: 'duplicate-local', message: 'Already scanned on this device', payload }
-    }
-    // Production fix (plan §2.2 #10): offline redemption requires offline scope.
+    // Production fix (plan §2.2 #10 & §8.6): offline redemption requires offline scope.
     if (p.scope !== 'offline') {
       return { outcome: 'rejected', message: 'This ticket cannot be redeemed offline', payload }
+    }
+    if (input.localConsumedIds.includes(p.tid)) {
+      return { outcome: 'duplicate-local', message: 'Already scanned on this device', payload }
     }
     return {
       outcome: 'offline-verified',
@@ -923,6 +1172,7 @@ export const drivers = {
     results: { id: string; outcome: 'verified' | 'duplicate' | 'already-used' | 'invalid' }[]
   }> {
     void input.driverId
+    void prefetchPublicKeys()
     const res = await callEdge<{
       synced: number
       duplicates: number
@@ -1067,13 +1317,16 @@ export const admin = {
     return all.find((b) => b.id === row.id) ?? busDto(row)
   },
 
-  async rideRecords(limit = 28): Promise<RideRecord[]> {
+  async rideRecords(limit = 28, offset = 0): Promise<RideRecord[]> {
     online()
-    const rows = await select<Row>('rides', '*')
-    return rows
-      .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-      .slice(0, limit)
-      .map(rideDto)
+    const safeLimit = Math.max(1, Math.min(Math.trunc(limit), 200))
+    const safeOffset = Math.max(0, Math.trunc(offset))
+    const { data, error } = await from('rides')
+      .select('*')
+      .order('at', { ascending: false })
+      .range(safeOffset, safeOffset + safeLimit - 1)
+    if (error) throw toApiError(error)
+    return ((data ?? []) as Row[]).map(rideDto)
   },
 
   async recordRide(): Promise<never> {
@@ -1104,11 +1357,6 @@ export const admin = {
 /* ------------------------------------------------------------------ */
 /* Notifications                                                       */
 /* ------------------------------------------------------------------ */
-
-const DEFAULT_PREFS: NotificationPreferences = {
-  wallet: true, tickets: true, rides: true,
-  account: true, driver: true, system: true, pushEnabled: false,
-}
 
 function prefsDto(r: Row | null): NotificationPreferences {
   if (!r) return { ...DEFAULT_PREFS }

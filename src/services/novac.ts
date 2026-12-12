@@ -51,6 +51,11 @@ export function settleMockPayment(reference: string, outcome: 'success' | 'faile
   pendingSettlements.set(reference, { outcome, at: Date.now() })
 }
 
+/** Clear in-memory mock settlements when resetting demo/test server state. */
+export function clearMockSettlements(): void {
+  pendingSettlements.clear()
+}
+
 /** May be re-polled; mirrors /v1/transactions/verify/{reference}. */
 export function checkMockSettlement(reference: string): ConfirmResult {
   const record = pendingSettlements.get(reference)
@@ -64,3 +69,25 @@ export function checkMockSettlement(reference: string): ConfirmResult {
 
 export const NOVAC_DEMO_MERCHANT = 'Shuttlr Transport · OAU (demo merchant)'
 export const NOVAC_CHECKOUT_URL = 'novac.example.com/checkout' // display only, never navigated to in mock mode
+
+/**
+ * Returns true only when `authorizationUrl` points to a real external HTTPS
+ * hosted checkout page (not the display-only `novac.example.com` mock URL
+ * emitted when `NOVAC_MODE=mock`).
+ */
+export function isExternalHostedCheckoutUrl(
+  authorizationUrl?: string | null,
+  gatewayReference?: string | null,
+): boolean {
+  if (!authorizationUrl) return false
+  if (gatewayReference && gatewayReference.startsWith('mock_')) return false
+  try {
+    const parsed = new URL(authorizationUrl)
+    if (parsed.protocol !== 'https:') return false
+    const host = parsed.hostname.toLowerCase()
+    if (host === 'novac.example.com' || host.endsWith('.example.com')) return false
+    return true
+  } catch {
+    return false
+  }
+}

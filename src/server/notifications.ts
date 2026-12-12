@@ -5,5 +5,5 @@ import * as supa from './supabase'
 const transport = import.meta.env.VITE_API_MODE === 'supabase' ? supa : mock
 
 export const notifications = transport.notifications
-export { groupByDay, DEFAULT_PREFS } from './notifications.mock'
-export type { InboxState } from './notifications.mock'
+export { groupByDay, DEFAULT_PREFS } from './notifications.shared'
+export type { InboxState } from './notifications.shared'

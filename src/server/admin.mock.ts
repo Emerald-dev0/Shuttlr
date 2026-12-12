@@ -6,7 +6,7 @@
  */
 
 import { loadServerState, mutateServer } from './db'
-import { ApiError, newId, notify, simulate } from './shared'
+import { ApiError, newId, notify, readPersistedSession, simulate, type ServerState } from './shared'
 import type {
   DriverApplication,
   DailySeriesPoint,
@@ -21,10 +21,24 @@ import type {
 
 export type { OverviewSnapshot } from '@/types'
 
+/**
+ * Defence-in-depth admin session gate mirroring Postgres `is_admin()` RPC checks
+ * (BACKEND_HANDOVER §2, BACKEND_PLAN §7.1 & §13).
+ */
+function requireAdmin(state: ServerState): void {
+  const session = readPersistedSession()
+  if (!session) throw new ApiError('UNAUTHORIZED', 'Admin access required')
+  const record = state.sessions[session.token]
+  if (!record || record.expiresAt < Date.now() || record.role !== 'admin') {
+    throw new ApiError('UNAUTHORIZED', 'Admin access required')
+  }
+}
+
 export const admin = {
   async overview(): Promise<OverviewSnapshot> {
     await simulate()
     const state = await loadServerState()
+    requireAdmin(state)
     const start = new Date(Date.now() - 7 * 86_400_000)
     start.setHours(0, 0, 0, 0)
     const ridesWindow = state.rides.filter((r) => r.at >= start.getTime())
@@ -86,6 +100,7 @@ export const admin = {
   }> {
     await simulate()
     const state = await loadServerState()
+    requireAdmin(state)
     const total = state.analytics.week.reduce((sum, p) => sum + p.revenue, 0)
     const weekday = Math.round(total * 0.693)
     return {
@@ -111,6 +126,7 @@ export const admin = {
   }> {
     await simulate()
     const state = await loadServerState()
+    requireAdmin(state)
     const rides = state.analytics.week.reduce((sum, p) => sum + p.rides, 0)
     return {
       rides,
@@ -128,12 +144,14 @@ export const admin = {
   async routes(): Promise<RouteInfo[]> {
     await simulate()
     const state = await loadServerState()
+    requireAdmin(state)
     return state.routes.map((r) => ({ ...r }))
   },
 
   async setRouteStatus(routeId: string, status: RouteInfo['status']): Promise<RouteInfo> {
     await simulate()
     return mutateServer((state) => {
+      requireAdmin(state)
       const route = state.routes.find((r) => r.id === routeId)
       if (!route) throw new ApiError('NOT_FOUND', 'Route not found')
       route.status = status
@@ -145,18 +163,21 @@ export const admin = {
   async fareConfig(): Promise<FareConfig> {
     await simulate()
     const state = await loadServerState()
+    requireAdmin(state)
     return { ...state.fareConfig }
   },
 
   async fareRules(): Promise<FareRule[]> {
     await simulate()
     const state = await loadServerState()
+    requireAdmin(state)
     return state.fareRules.map((r) => ({ ...r }))
   },
 
   async publishFare(ruleId: string): Promise<FareRule> {
     await simulate()
     return mutateServer((state) => {
+      requireAdmin(state)
       const rule = state.fareRules.find((r) => r.id === ruleId)
       if (!rule) throw new ApiError('NOT_FOUND', 'Fare rule not found')
       rule.status = 'active'
@@ -171,6 +192,7 @@ export const admin = {
   async driverApplications(): Promise<DriverApplication[]> {
     await simulate()
     const state = await loadServerState()
+    requireAdmin(state)
     return state.applications.map((a) => ({ ...a }))
   },
 
@@ -182,6 +204,7 @@ export const admin = {
   ): Promise<DriverApplication> {
     await simulate()
     return mutateServer(async (state) => {
+      requireAdmin(state)
       const application = state.applications.find((a) => a.id === applicationId)
       if (!application) throw new ApiError('NOT_FOUND', 'Application not found')
       if (application.status !== 'pending')
@@ -229,18 +252,21 @@ export const admin = {
   async drivers(): Promise<import('@/types').DriverProfile[]> {
     await simulate()
     const state = await loadServerState()
+    requireAdmin(state)
     return state.drivers.map((d) => ({ ...d }))
   },
 
   async buses(): Promise<Bus[]> {
     await simulate()
     const state = await loadServerState()
+    requireAdmin(state)
     return state.buses.map((b) => ({ ...b }))
   },
 
   async assignBus(_adminEmail: string, busId: string, driverId: string): Promise<Bus> {
     await simulate()
     return mutateServer(async (state) => {
+      requireAdmin(state)
       const bus = state.buses.find((b) => b.id === busId)
       const driver = state.drivers.find((d) => d.id === driverId)
       if (!bus) throw new ApiError('NOT_FOUND', 'Bus not found')
@@ -267,6 +293,7 @@ export const admin = {
   async rideRecords(limit = 28): Promise<RideRecord[]> {
     await simulate()
     const state = await loadServerState()
+    requireAdmin(state)
     return state.rides.slice(0, limit).map((r) => ({ ...r }))
   },
 
@@ -288,6 +315,7 @@ export const admin = {
   }): Promise<RideRecord> {
     await simulate()
     return mutateServer((state) => {
+      requireAdmin(state)
       const record: RideRecord = {
         ...input,
         id: newId('ride'),
@@ -302,6 +330,7 @@ export const admin = {
   async flagged(filter?: FlaggedTicket['status'] | 'all'): Promise<FlaggedTicket[]> {
     await simulate()
     const state = await loadServerState()
+    requireAdmin(state)
     const all = state.flagged
     return (filter && filter !== 'all' ? all.filter((f) => f.status === filter) : all).map((f) => ({ ...f }))
   },
@@ -312,6 +341,7 @@ export const admin = {
   ): Promise<FlaggedTicket> {
     await simulate()
     return mutateServer((state) => {
+      requireAdmin(state)
       const flag = state.flagged.find((f) => f.id === flagId)
       if (!flag) throw new ApiError('NOT_FOUND', 'Flagged ticket not found')
       flag.status = decision === 'resolve' ? 'resolved' : 'rejected'
@@ -323,6 +353,7 @@ export const admin = {
   async counts() {
     await simulate()
     const state = await loadServerState()
+    requireAdmin(state)
     return {
       rides: state.rides.length,
       pendingApplications: state.applications.filter((a) => a.status === 'pending').length,

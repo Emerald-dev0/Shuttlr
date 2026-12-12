@@ -46,7 +46,9 @@ export function TopUp() {
     setBusy(true)
     try {
       const intent = await wallet.initiateTopUp(profile.id, numeric)
-      navigate(`/app/wallet/checkout?payment=${intent.id}&amount=${numeric}`)
+      navigate(`/app/wallet/checkout?payment=${intent.id}&amount=${numeric}`, {
+        state: { intent },
+      })
     } catch (err) {
       toast({
         tone: 'error',

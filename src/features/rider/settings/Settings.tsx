@@ -4,7 +4,6 @@ import { RiderBar } from '../RiderShell'
 import { useSession } from '@/state/session'
 import { useNotifications } from '@/state/notifications'
 import { notifications as notificationsApi } from '@/server/notifications'
-import { resetServerState } from '@/server/db'
 import { useInstallPrompt } from '@/pwa/useInstall'
 import { getDb } from '@/lib/idb'
 import { Button } from '@/components/ui/Button'
@@ -57,7 +56,18 @@ function Toggle({
   )
 }
 
-type PushState = 'unknown' | 'unsupported' | 'denied' | 'granted' | 'prompting'
+const IS_SUPABASE = import.meta.env.VITE_API_MODE === 'supabase'
+const VAPID_PUBLIC_KEY =
+  (import.meta.env.VITE_VAPID_PUBLIC_KEY as string | undefined)?.trim() ?? ''
+
+type PushState =
+  | 'unknown'
+  | 'unsupported'
+  | 'unavailable'
+  | 'denied'
+  | 'granted'
+  | 'local'
+  | 'prompting'
 
 export function Settings() {
   const navigate = useNavigate()
@@ -76,8 +86,9 @@ export function Settings() {
 
   useEffect(() => {
     if (rider) void loadPrefs(rider.id)
-    if (typeof Notification === 'undefined') setPushState('unsupported')
-    else if (Notification.permission === 'granted') setPushState('granted')
+    if (IS_SUPABASE && !VAPID_PUBLIC_KEY) setPushState('unavailable')
+    else if (typeof Notification === 'undefined') setPushState('unsupported')
+    else if (Notification.permission === 'granted') setPushState(IS_SUPABASE ? 'granted' : 'local')
     else if (Notification.permission === 'denied') setPushState('denied')
     else setPushState('unknown')
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -99,6 +110,15 @@ export function Settings() {
 
   const enablePush = async () => {
     if (!rider) return
+    if (IS_SUPABASE && !VAPID_PUBLIC_KEY) {
+      setPushState('unavailable')
+      toast({
+        tone: 'neutral',
+        title: 'Push not available',
+        description: 'Web push is not configured for this build. In-app alerts still work.',
+      })
+      return
+    }
     if (typeof Notification === 'undefined' || !('serviceWorker' in navigator)) {
       setPushState('unsupported')
       return
@@ -115,30 +135,48 @@ export function Settings() {
         })
         return
       }
-      const vapidKey = import.meta.env.VITE_VAPID_PUBLIC_KEY as string | undefined
       const registration = await navigator.serviceWorker.ready
-      if (vapidKey) {
+      if (VAPID_PUBLIC_KEY) {
         // Real web push — VAPID-based subscription sent to the backend.
         const subscription = await registration.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(vapidKey),
+          applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
         })
-        await notificationsApi.saveSubscription(rider.id, subscription.toJSON())
-        toast({ tone: 'success', title: 'Push enabled', description: 'You will receive ride and wallet alerts.' })
+        const { durable } = await notificationsApi.saveSubscription(
+          rider.id,
+          subscription.toJSON(),
+        )
+        if (durable) {
+          setPushState('granted')
+          toast({
+            tone: 'success',
+            title: 'Push enabled',
+            description: 'You will receive ride and wallet alerts.',
+          })
+        } else {
+          // Honest push (HANDOVER §1 #8, Plan §8.9 & §18 #9): never claim durable delivery when durable=false.
+          setPushState('local')
+          toast({
+            tone: 'brand',
+            title: 'Local delivery only',
+            description:
+              'Push server is not configured yet — alerts will appear in-app while Shuttlr is open.',
+          })
+        }
       } else {
-        // Demo mode — honest local delivery, no real push service.
+        // Mock demo mode only — honest local delivery, no real push service.
         await notificationsApi.saveSubscription(rider.id, {
           demo: true,
           note: 'local-delivery',
           createdAt: Date.now(),
         })
+        setPushState('local')
         toast({
           tone: 'brand',
           title: 'Demo notifications on',
           description: 'Delivered on this device while the demo runs — no push server behind it.',
         })
       }
-      setPushState('granted')
       await updatePref('pushEnabled', true)
     } catch (err) {
       setPushState('unknown')
@@ -189,8 +227,10 @@ export function Settings() {
   }
 
   const handleResetDemo = async () => {
+    if (IS_SUPABASE) return
     setResetting(true)
     try {
+      const { resetServerState } = await import('@/server/db')
       await resetServerState()
       const db = await getDb()
       await db.clear('tickets')
@@ -257,21 +297,29 @@ export function Settings() {
                 <p className="text-[12px] text-muted">
                   {pushState === 'granted'
                     ? 'Enabled on this device'
-                    : pushState === 'denied'
-                      ? 'Blocked in browser settings'
-                      : pushState === 'unsupported'
-                        ? 'Not supported in this browser'
-                        : 'Get alerts even when Shuttlr is closed'}
+                    : pushState === 'local'
+                      ? 'Local delivery only (no push server configured)'
+                      : pushState === 'unavailable'
+                        ? 'Not available in this build'
+                        : pushState === 'denied'
+                          ? 'Blocked in browser settings'
+                          : pushState === 'unsupported'
+                            ? 'Not supported in this browser'
+                            : 'Get alerts even when Shuttlr is closed'}
                 </p>
               </div>
-              {pushState === 'granted' ? (
+              {pushState === 'granted' || pushState === 'local' ? (
                 <Button variant="soft" size="sm" onClick={disablePush}>Turn off</Button>
               ) : (
                 <Button
                   variant="primary"
                   size="sm"
                   onClick={enablePush}
-                  disabled={pushState === 'unsupported' || pushState === 'denied'}
+                  disabled={
+                    pushState === 'unsupported' ||
+                    pushState === 'unavailable' ||
+                    pushState === 'denied'
+                  }
                   loading={pushState === 'prompting'}
                 >
                   Enable
@@ -284,10 +332,18 @@ export function Settings() {
                 for this site, then reload.
               </p>
             )}
-            {pushState !== 'granted' && pushState !== 'denied' && (
+            {pushState === 'unavailable' && (
               <p className="mt-2 text-[11px] text-faint">
-                {import.meta.env.VITE_VAPID_PUBLIC_KEY
-                  ? 'Subscribed via your browser push service.'
+                Web push is not configured for this build. In-app notifications remain available.
+              </p>
+            )}
+            {pushState !== 'granted' &&
+              pushState !== 'local' &&
+              pushState !== 'denied' &&
+              pushState !== 'unavailable' && (
+              <p className="mt-2 text-[11px] text-faint">
+                {VAPID_PUBLIC_KEY
+                  ? 'Subscribed via your browser push service when enabled.'
                   : 'Demo mode — delivered on this device; no push server is configured for this build.'}
               </p>
             )}

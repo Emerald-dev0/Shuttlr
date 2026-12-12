@@ -191,7 +191,9 @@ export function Scan() {
               ? 'Already scanned on this device'
               : res.outcome === 'expired'
                 ? 'Credential expired'
-                : 'Not a valid credential',
+                : res.outcome === 'rejected'
+                  ? res.message || 'This ticket cannot be redeemed offline'
+                  : 'Not a valid credential',
         })
         return
       }

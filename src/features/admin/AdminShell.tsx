@@ -42,6 +42,8 @@ const SECTIONS: { label: string; entries: NavEntry[] }[] = [
   },
 ]
 
+const IS_SUPABASE = import.meta.env.VITE_API_MODE === 'supabase'
+
 /**
  * Operations console — desktop-first admin surface.
  * Sidebar on lg+, slide-over navigation on smaller screens.
@@ -82,7 +84,7 @@ export function AdminShell({ badges }: { badges: { approvals: number; flagged: n
         <div className="mt-4 flex items-center gap-2 rounded-full border border-white/10 bg-white/5 py-1 pl-2 pr-3">
           <span className="h-1.5 w-1.5 rounded-full bg-brand" />
           <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-cream/70">
-            Sample data · Transport team
+            {IS_SUPABASE ? 'Live data · Transport team' : 'Sample data · Transport team'}
           </span>
         </div>
       </div>
@@ -164,7 +166,7 @@ export function AdminShell({ badges }: { badges: { approvals: number; flagged: n
         </button>
         <p className="text-[15px] font-extrabold tracking-tight">Shuttlr <span className="font-semibold text-muted">/ Campus operations</span></p>
         <span className="ml-auto rounded-full border border-line bg-surface px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.14em] text-muted">
-          Sample data
+          {IS_SUPABASE ? 'Live' : 'Sample data'}
         </span>
       </div>
 

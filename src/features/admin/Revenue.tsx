@@ -13,6 +13,8 @@ interface RevenueData {
   fareByRoute: { label: string; value: number }[]
 }
 
+const IS_SUPABASE = import.meta.env.VITE_API_MODE === 'supabase'
+
 export function Revenue() {
   const [data, setData] = useState<RevenueData | null>(null)
   const [loading, setLoading] = useState(true)
@@ -30,6 +32,10 @@ export function Revenue() {
 
   const maxRoute = Math.max(...(data?.byRoute.map((r) => r.value) ?? [1]))
   const weekTotal = data?.week.reduce((a, p) => a + p.revenue, 0) ?? 0
+  const periodLabel =
+    data && data.week.length >= 2
+      ? `${data.week[0].day} – ${data.week[data.week.length - 1].day}`
+      : 'Last 7 days'
 
   return (
     <div className="mx-auto w-full max-w-[1200px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -38,7 +44,7 @@ export function Revenue() {
         subtitle="Understand how fare value is collected across the routes you operate. See how the business is moving."
         right={
           <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.14em] text-muted">
-            01–07 Dec · Week value
+            {IS_SUPABASE ? `${periodLabel} · Last 7 days` : '01–07 Dec · Week value'}
           </span>
         }
       />
@@ -52,19 +58,25 @@ export function Revenue() {
               icon="money"
               label="Fare value sold"
               value={formatNaira(data.total)}
-              hint="Sep–Dec · Mon–Fri for two weeks"
+              hint={IS_SUPABASE ? 'Completed top-ups (all time)' : 'Sep–Dec · Mon–Fri for two weeks'}
               accent
             />
             <StatCard
               icon="chartLine"
               label="Week value"
               value={formatNaira(data.weekday)}
-              hint="Week value this week only"
+              hint={IS_SUPABASE ? 'Completed top-ups, last 7 days' : 'Week value this week only'}
             />
             <StatCard
               icon="coins"
               label="Week value by route"
-              value={formatCompact(Math.max(...data.byRoute.map((r) => r.value), 0))}
+              value={
+                data.byRoute.length > 0
+                  ? formatCompact(Math.max(...data.byRoute.map((r) => r.value), 0))
+                  : IS_SUPABASE
+                    ? 'Not available'
+                    : '0'
+              }
               hint="Highest single route share"
             />
           </div>
@@ -90,6 +102,9 @@ export function Revenue() {
                     <Meter value={route.value} max={maxRoute} className="mt-1.5" />
                   </li>
                 ))}
+                {data.byRoute.length === 0 && (
+                  <li className="text-caption">No route revenue recorded in this period.</li>
+                )}
               </ul>
             </Panel>
           </div>
@@ -108,12 +123,16 @@ export function Revenue() {
                 <td className="px-3 py-3">Total</td>
                 <td className="px-3 py-3 tabular-nums">—</td>
                 <td className="px-3 py-3 tabular-nums">{formatNaira(weekTotal)}</td>
-                <td className="px-3 py-3 tabular-nums">100%</td>
+                <td className="px-3 py-3 tabular-nums">{data.byRoute.length > 0 ? '100%' : '—'}</td>
               </tr>
             </Table>
           </Panel>
           <p className="mt-3 text-[10px] uppercase tracking-[0.16em] text-faint">
-            Sample data mixed with live ledger activity
+            {IS_SUPABASE
+              ? data.total === 0
+                ? 'Live ledger — no completed revenue recorded yet'
+                : 'Live ledger totals (Africa/Lagos)'
+              : 'Sample data mixed with live ledger activity'}
           </p>
         </>
       )}

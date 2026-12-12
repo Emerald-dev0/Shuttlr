@@ -34,7 +34,7 @@ export interface ServerState {
   fareConfig: FareConfig
   fareRules: FareRule[]
   wallets: Record<string, { balance: number; tickets: number }>
-  transactions: WalletTransaction[]
+  transactions: (WalletTransaction & { userId?: string })[]
   tickets: IssuedTicket[]
   payments: import('@/types').PaymentIntent[]
   gifts: import('@/types').GiftTransfer[]
@@ -329,9 +329,10 @@ export function buildSeed(): ServerState {
     },
   ]
 
-  const transactions: WalletTransaction[] = [
+  const transactions: (WalletTransaction & { userId?: string })[] = [
     {
       id: 'tx-1',
+      userId: 'rider-adaeze',
       kind: 'topup',
       status: 'completed',
       title: 'Wallet top-up',
@@ -343,6 +344,7 @@ export function buildSeed(): ServerState {
     },
     {
       id: 'tx-2',
+      userId: 'rider-adaeze',
       kind: 'ticket-bundle',
       status: 'completed',
       title: 'Ticket bundle · 5 tickets',
@@ -355,6 +357,7 @@ export function buildSeed(): ServerState {
     },
     {
       id: 'tx-3',
+      userId: 'rider-adaeze',
       kind: 'topup',
       status: 'completed',
       title: 'Wallet top-up',
@@ -366,6 +369,7 @@ export function buildSeed(): ServerState {
     },
     {
       id: 'tx-4',
+      userId: 'rider-adaeze',
       kind: 'ride',
       status: 'completed',
       title: 'Ride · Main Gate → Campus Core',
@@ -457,6 +461,7 @@ export function buildSeed(): ServerState {
         { label: 'Campus Core → Residence Zone', value: 550 },
       ],
     },
-    meta: { id: 'seed', counters: { ticket: 248, receipt: 1802, gift: 62, payment: 492, ref: 9000 } },
+    // Seeded history already uses TOP-00492 and SCR-01802; nextRef() post-increments.
+    meta: { id: 'seed', counters: { ticket: 248, receipt: 1803, gift: 62, payment: 493, ref: 9000 } },
   }
 }
