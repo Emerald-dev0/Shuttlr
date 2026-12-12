@@ -105,3 +105,12 @@ Rider phone+password login dropped (email primary; drivers phone). Driver creden
 document upload deferred (metadata-only applications). Home wallet widget may flash ₦0
 before first refresh lands. Prod `OTP_PROVIDER=console` means OTP codes are only in
 server logs until a real provider is activated.
+
+## Edge hardening changelog & deployment notes (Section 14)
+
+- **New Edge environment variables (set via `supabase secrets set` by Olly per project — never committed):**
+  - `ALLOWED_ORIGINS`: comma-separated browser origins allowed by Edge CORS (never `*`; emits `Vary: Origin`). When unset, defaults to local Vite dev origins only (`http://localhost:5173,http://127.0.0.1:5173`). Must be set to the deployed frontend origin(s) before browser traffic hits Edge Functions.
+  - `SHUTTLR_ENV`: set to `prod` on `shuttlr-prod` as an explicit guard (in addition to the built-in prod project-ref check) ensuring `OTP_DEV_RETURN_CODE` can never echo OTP codes in production.
+- **Push endpoint SSRF allowlist:** `push-subscribe` restricts endpoints to HTTPS port 443 on `ALLOWED_PUSH_HOST_SUFFIXES` in `supabase/functions/_shared/webpush.ts` (FCM, Mozilla autopush, Windows WNS, Apple Web Push). Add new push providers only to that constant.
+- **Unverified gateway behavior (check live after deploy):** Whether Supabase's Edge gateway permits unauthenticated `OPTIONS` preflight requests through on `verify_jwt=true` functions is **UNVERIFIED** locally and must be tested against the hosted dev project after deploy.
+- **Functions requiring redeploy once Olly authorizes:** **All 10 Edge Functions** (`driver-provision`, `issue-credential`, `keys-current`, `novac-webhook`, `otp`, `payments`, `push-dispatch`, `push-subscribe`, `scan-sync`, `scan-verify`) — every function was updated directly or imports the hardened `_shared/errors.ts` / pinned `_shared/supabase.ts` (`jsr:@supabase/supabase-js@2.120.0`). Never deploy `push-dispatch` with `--no-verify-jwt`.
