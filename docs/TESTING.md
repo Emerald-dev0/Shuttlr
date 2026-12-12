@@ -209,7 +209,7 @@ Per `docs/BACKEND_HANDOVER.md §7` (`L228-229`):
 
 ## 5. Outstanding Tests (Not Yet Runnable Locally)
 
-**Verified absent from repo** (`supabase/tests/` does not exist; no hosted-dev CI job is enabled; inline logic in `supabase/functions/*/index.ts` is coupled to `Deno.serve(...)`):
+**Verified status** (`supabase/tests/database/*.test.sql` is authored but unexecuted; no hosted-dev CI job is enabled; live multi-session Postgres concurrency & gateway HTTP behavior cannot be verified locally):
 
 | Outstanding Test | Why It Matters (Invariant / Risk) | What It Needs | Current Status |
 |---|---|---|---|
@@ -262,7 +262,7 @@ Items still preventing full Section 18 item 1 sign-off ("All UI paths calling `@
 
 | Job | Blocking? | Steps | Purpose |
 |---|---|---|---|
-| `verify` | Yes | `npm ci` → `npm run typecheck` → `npm test` → `npm run build` | Verifies TypeScript, all Vitest suites (mock + `it.fails` defect pins + scanner self-test), and default mock-mode production build. |
+| `verify` | Yes | `npm ci` → `npm run typecheck` → `npm test` → `npm run build` | Verifies TypeScript, all 123 Vitest tests (117 passing + 5 skipped Supabase contract + 1 `it.todo` + scanner self-test), and default mock-mode production build. |
 | `build-supabase-mode` | Yes | `npm ci` → `npm run build` (with `VITE_API_MODE=supabase` and fake public placeholders) → `node scripts/scan-dist-secrets.mjs dist` | Smoke-tests the Supabase-mode bundle and verifies zero server secrets/private keys leaked into `dist/` (`BACKEND_PLAN §10, §13, §14, §18 #7`). |
 | `dependency-audit` | **No** (`continue-on-error: true`) | `npm audit --audit-level=high` | Advisory dependency audit (`BACKEND_PLAN §14`) until any findings are triaged. |
 | *(Commented placeholder)* `hosted-dev-integration` | **Not enabled** | Commented out in `.github/workflows/ci.yml` | Documents future hosted-dev pgTAP & Supabase contract job and its required secret NAMES (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_DEV_PROJECT_REF`, `SUPABASE_DEV_URL`, `SUPABASE_DEV_ANON_KEY`, `SUPABASE_DEV_DB_URL`). Intentionally absent until Olly's go-ahead and CI secrets are configured. |
@@ -271,9 +271,9 @@ No CI job currently deploys, pushes migrations, links Supabase projects, or touc
 
 ---
 
-## 9. Documentation Discrepancies Observed (Verified)
+## 9. Documentation Reconciliation Status (Verified 2026-12-12)
 
-- **`CONTRIBUTING.md` (`pnpm` vs `npm`):** `CONTRIBUTING.md:21,66` references `pnpm install` and `pnpm test`, while `BACKEND_PLAN.md §12` requires npm with a single root `package-lock.json` and no second package manager. (Policy text in `CONTRIBUTING.md` was intentionally left untouched in this task.)
-- **`README.md`:** Still describes the repository as a browser-only mock demo without backend infrastructure, despite Phases 1–11 being committed on `backend`.
-- **`docs/BACKEND_PLAN.md`:** Header (`L3`) still states `Draft for team review (plan only — no backend code scaffolded yet)`; §10/§14 state `verify_jwt=false` on 2 functions whereas `supabase/config.jsonc:475-485` sets `verify_jwt: false` on 3 functions (`otp`, `keys-current`, `novac-webhook`); §15 lists 3 environments (`dev`, `staging`, `prod`) whereas `docs/RUNBOOK.md:5-8` lists 2 (`dev`, `prod`).
+- **`CONTRIBUTING.md` (`pnpm` → `npm`):** **Fixed** — updated to npm-only with single root `package-lock.json` and `npm ci` CI policy per `BACKEND_PLAN.md §12`.
+- **`README.md`:** **Fixed** — now documents both Mock mode (default) and Supabase mode with links to [`TESTING.md`](./TESTING.md), [`RUNBOOK.md`](./RUNBOOK.md), [`DECISIONS.md`](./DECISIONS.md), [`DOD_TRACKER.md`](./DOD_TRACKER.md), [`PENDING_SQL_FIXES.md`](./PENDING_SQL_FIXES.md), and [`OLLY_ACTIONS.md`](./OLLY_ACTIONS.md).
+- **`docs/BACKEND_PLAN.md`:** **Annotated** (original text preserved) for header status, §7.2 `401` vs `403` discrepancy, §7.3 Edge Function surface differences (`otp` `reset-complete`, `push-subscribe` `unsubscribe`, no `health` function), §10/§14 `verify_jwt=false` count (3 in `supabase/config.jsonc` vs 2 in plan text), and §15 two-environment reality (`dev`/`prod`, no staging).
 - **Offline store path note:** The IndexedDB module is located at `src/lib/idb.ts` (not `src/services/idb.ts`).

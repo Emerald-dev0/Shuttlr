@@ -2,6 +2,7 @@
 
 **Status:** Draft for team review (plan only — no backend code scaffolded yet)
 **Date:** 2026-12-10
+> **Status annotation (2026-12-12, Verified):** Phases 1–11 backend code (15 SQL migrations in `supabase/migrations/`, 10 Edge Functions in `supabase/functions/`, and `src/server/supabase.ts`) plus Section 13–14 test foundation, CI workflow, pgTAP suites (authored, unexecuted), Edge hardening, and frontend Supabase-mode parity fixes are implemented on branch `backend`. Original plan text below is preserved verbatim; see dated status annotations in §§7, 10, 13–19 and companion trackers ([`TESTING.md`](./TESTING.md), [`DECISIONS.md`](./DECISIONS.md), [`DOD_TRACKER.md`](./DOD_TRACKER.md), [`PENDING_SQL_FIXES.md`](./PENDING_SQL_FIXES.md), [`OLLY_ACTIONS.md`](./OLLY_ACTIONS.md)).
 **Decisions taken for this draft:** TypeScript throughout · **Supabase is the only backend
 host** (Postgres + Auth + Edge Functions + cron; no separate API server/container platform) ·
 logic lives in Postgres RPCs, Edge Functions only where Postgres cannot (signing, Novac,
@@ -339,6 +340,8 @@ Same `ApiError` codes the UI branches on (`src/server/shared.ts`). One mapping p
 Success shape: the resource itself (mock functions return bare values; RPCs return DTO-shaped
 `jsonb`/composite rows; keep that). Errors: `{code, message}`.
 
+> **Status annotation (2026-12-12, Verified):** In `supabase/functions/_shared/errors.ts:30`, `ERROR_HTTP_STATUS.UNAUTHORIZED` currently maps strictly to HTTP `401` (not `403` for wrong-role callers as listed above and in §11 Phase 8). Tracked as an `it.todo` in `tests/edge/errors.test.ts` pending a technical lead decision.
+
 ### 7.3 Surface by module (mock → Supabase)
 
 | Mock surface | Supabase surface | Auth | Notes |
@@ -385,6 +388,8 @@ Success shape: the resource itself (mock functions return bare values; RPCs retu
 | `directory.checkUsername` | RPC `username_available(q, exceptMe)` | public | Rate-limited |
 | signing public keys | Edge `keys-current` (table-backed) | public | `{kid, algorithm, publicKeyJwk, version}`; cached by client (§8.4) |
 | health | Edge `health` (shallow) or PostgREST ping | public | `{status:'ok', db:true}` |
+
+> **Status annotation (2026-12-12, Verified):** Actual implemented Edge Function surface (`supabase/functions/`, 10 functions) differs from the table above in four places: (1) `auth.resetPassword` is handled by `otp` (`action: 'reset-complete'`), not a separate `auth-admin/reset-password` function; (2) `notifications.removeSubscription` is handled by `push-subscribe` (`action: 'unsubscribe'`), not a separate `push-unsubscribe` function; (3) no standalone `health` Edge Function exists (`keys-current` / PostgREST ping are used instead); (4) `auth.unfreezeAccount` was removed from the client transport (`src/server/supabase.ts`, `src/server/client.mock.ts`) per the locked `BACKEND_HANDOVER.md §1 #7 & §2` admin/support-only unfreeze policy.
 
 ### 7.4 Scan outcomes stay in-body
 
@@ -736,6 +741,8 @@ Auth rate limits, per-function `verify_jwt` (false only for `novac-webhook` and
 `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` are auto-injected into Edge
 Functions — the service-role key is never copied into frontend env or repo files.
 
+> **Status annotation (2026-12-12, Verified):** `supabase/config.jsonc:472-490` configures `verify_jwt: false` on **three** functions (`otp`, `keys-current`, `novac-webhook`) rather than two, because pre-auth signup/reset OTP flows run before a user holds a JWT; `push-dispatch` explicitly sets `verify_jwt: true`. Section 14 Edge hardening also introduced two new Edge env vars (`ALLOWED_ORIGINS`, `SHUTTLR_ENV`) — see [`RUNBOOK.md`](./RUNBOOK.md) and [`OLLY_ACTIONS.md`](./OLLY_ACTIONS.md).
+
 ---
 
 ## 11. Phased roadmap
@@ -856,6 +863,8 @@ Phases 3, 7, 8, 10. Pair on Phase 4/6 concurrency tests.
 | RLS | pgTAP: publishable key alone reads nothing sensitive; each table's policy matrix (anon/authenticated-owner/other-user/admin) asserted per table |
 | CI | typecheck · unit · pgTAP + contract vs the dedicated dev project (management token as CI secret; **never** prod, never the shared demo staging data) · migration-from-empty verified at phase gates on a disposable project · `dist/` secret scan (§10) · frontend vitest (mock) unchanged + supabase-mode build smoke added at Phase 10 |
 
+> **Status annotation (2026-12-12, Verified):** **Partial (local & CI code done; hosted-dev execution blocked on Olly).** Vitest runs **123 tests across 16 files** (`117 passed | 0 expected fail | 5 skipped | 1 todo`) covering mock flows/concurrency, `supabase.ts` mocked transport mapping, offline sync, Edge `_shared/*` modules, and `scripts/scan-dist-secrets.mjs`. `.github/workflows/ci.yml` (Node 24) runs `verify`, `build-supabase-mode` (with `dist/` secret scan), and advisory `dependency-audit`. pgTAP suites (`supabase/tests/database/*.test.sql`, 289 assertions, 17 TODO defect pins) are **authored but UNEXECUTED**, and the 5 Supabase-mode contract tests + live Postgres concurrency tests remain skipped/outstanding until Olly approves dev access and deploys Edge/SQL fixes. See [`TESTING.md`](./TESTING.md).
+
 ---
 
 ## 14. Security checklist
@@ -869,6 +878,8 @@ service-role RPCs unreachable from clients · Edge secrets server-only + `dist/`
 phone/email minimisation in directory DTOs · Auth built-in rate limits + in-RPC OTP/search
 limits · CORS allowlist (project setting, no wildcard in prod) · key rotation runbook (§8.4) ·
 dependency audit in CI.
+
+> **Status annotation (2026-12-12, Verified):** **Partial (Edge & client hardening complete; SQL fixes & live verification pending Olly).** Note discrepancy: `supabase/config.jsonc:472-490` has `verify_jwt: false` on **three** functions (`otp`, `keys-current`, `novac-webhook`), not two. Edge hardening (`ALLOWED_ORIGINS` CORS allowlist, pinned `jsr:@supabase/supabase-js@2.120.0`, webhook status allowlist & settle-before-record, amount validation, stale-nonce/expired/offline-scope scan checks, frozen checks, RFC 8291/8292 Web Push, push SSRF allowlist, `SHUTTLR_ENV`/prod-ref OTP guard, key ordering) is complete in code and unit-tested, awaiting redeploy of all 10 functions. SQL-layer hardening items (grants, `freeze_account`/`unfreeze_account`, `scans.result` CHECK, rate limits, `push_outbox` claim RPC, RLS tightening) are specified in [`PENDING_SQL_FIXES.md`](./PENDING_SQL_FIXES.md). Live dashboard & gateway `OPTIONS` checks remain **Unverified** (see [`OLLY_ACTIONS.md`](./OLLY_ACTIONS.md)).
 
 ---
 
@@ -885,6 +896,8 @@ static frontend. Rollback: redeploy previous frontend build (mode flip to mock a
 redeploy previous functions, additive-only migrations (no down-migration dependency). Health:
 `keys-current`/PostgREST ping + Supabase project health checks; Edge errors surface in project logs.
 
+> **Status annotation (2026-12-12, Verified):** **Environment reality differs from the 3-row table above:** only **two** Supabase projects exist per [`RUNBOOK.md`](./RUNBOOK.md) — `dev` (`shuttlr`, `bbbiwdawiojuujqqpzhp`) and `prod` (`shuttlr-prod`, `qdzpqokfczgpztvqnqzg`). There is **no staging project** and **no hosted frontend** during the hackathon; see the "Hackathon environment (Working Assumptions)" section in [`RUNBOOK.md`](./RUNBOOK.md).
+
 ---
 
 ## 16. Risks & mitigations
@@ -900,6 +913,8 @@ redeploy previous functions, additive-only migrations (no down-migration depende
 | Offline double-spend is inherent (two devices, same QR) | By design: flag + review (§8.6), short online TTL keeps the window small; never auto-accept duplicates |
 | Demo-data honesty regresses (seeded numbers presented as real) | §8.8 gate in DoD; seed only via `seed-demo.mjs` on staging; staging labels stay until real aggregates verified |
 | Scope creep into driver-doc upload / warehouse analytics | Explicitly deferred (§17); v1 applications are metadata-only, analytics are in-DB aggregates |
+
+> **Status annotation (2026-12-12, Verified):** All §16 risks remain tracked. Real Novac contract remains **Unverified** live; multi-connection Postgres concurrency tests are unexecuted pending dev access; Edge cold-start latency has **no recorded measurement** and no documented numeric target. Additional known limitations (admin-freeze token window, `push-dispatch` gateway JWT reliance, offline stale-key window, open DB `unfreeze_account` grant) are recorded in [`DECISIONS.md`](./DECISIONS.md) and [`DOD_TRACKER.md`](./DOD_TRACKER.md).
 
 ---
 
@@ -925,6 +940,8 @@ Defaults below are the recommendations this draft is written against — confirm
 | 14 | `fareByRoute`/revenue definitions (§8.8) | Top-up cash-in for revenue headline; document the choice in contract tests | Phase 8 |
 | 15 | Rider phone identity (restoring phone+password login) | Deferred; revisit when SMS OTP exists to link identities | Post-launch |
 
+> **Status annotation (2026-12-12, Verified):** A full decision-by-decision reconciliation of #1–#15 (comparing each default against actual code, recording the authoritative admin/support-only unfreeze policy from `BACKEND_HANDOVER.md §1 #7 & §2`, and listing owners) lives in [`DECISIONS.md`](./DECISIONS.md).
+
 ---
 
 ## 18. Definition of done (per release gate, adapted from handover §12)
@@ -944,6 +961,8 @@ Defaults below are the recommendations this draft is written against — confirm
 - [ ] Push without provider/permission reports `durable:false`; UI never claims delivery it
       didn't achieve.
 
+> **Status annotation (2026-12-12, Verified):** Live item-by-item status for all 9 checkboxes — with code/test evidence and blocker categories (`code-only done`, `needs SQL migration`, `needs live Supabase`, `needs vendor`) — is maintained in [`DOD_TRACKER.md`](./DOD_TRACKER.md).
+
 ---
 
 ## 19. Immediate next steps (Sprint 1, after team review)
@@ -958,3 +977,5 @@ Defaults below are the recommendations this draft is written against — confirm
 4. Book Novac: request sandbox credentials + API/webhook documentation — unblocks Phase 11's
    real adapter and settles §17 #4.
 5. OTP provider shortlist decision (§17 #12) so Phase 11 isn't blocked on account verification.
+
+> **Status annotation (2026-12-12, Verified):** Sprint 1 steps 1–3 are complete (hosted dev & prod projects exist; Phases 1–11 + Section 13–14 code/tests are implemented). Current operational next steps for Olly are tracked in [`OLLY_ACTIONS.md`](./OLLY_ACTIONS.md) and [`PENDING_SQL_FIXES.md`](./PENDING_SQL_FIXES.md); vendor activation steps 4–5 (real Novac, Termii/Resend OTP) are deferred post-hackathon.

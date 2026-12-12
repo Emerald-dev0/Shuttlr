@@ -18,9 +18,15 @@ This is **enforced** by the repo hook in `.githooks/commit-msg`. Enable it once 
 git config core.hooksPath .githooks
 ```
 
-(`pnpm install` / `npm install` also runs the `prepare` script that sets this for you.)
+(`npm ci` / `npm install` also runs the `prepare` script that sets this for you.)
 Don't bypass the hook with `--no-verify` — fix the message. Existing history before this rule
 is untouched; it applies from here on. Auto-generated merge/revert subjects are exempt.
+
+## Package manager & lockfile policy (Plan §12)
+
+- **npm only — single root `package-lock.json`.** Never add a second lockfile (`pnpm-lock.yaml`, `yarn.lock`, `bun.lockb`) or use another package manager anywhere in the repo.
+- Edge Functions under `supabase/functions/` pin their imports in code (e.g. `jsr:@supabase/supabase-js@2.120.0`) rather than maintaining separate lockfiles.
+- CI (`.github/workflows/ci.yml`, Node 24) installs cleanly with `npm ci` and runs `npm run typecheck`, `npm test`, mock-mode & Supabase-mode `npm run build`, `node scripts/scan-dist-secrets.mjs dist`, and an advisory `npm audit --audit-level=high`.
 
 ### Types
 
@@ -63,6 +69,6 @@ Bad: `fixed stuff`, `Update code`, `WIP`, `Phase 4` (no type → hook rejects).
 
 ### Keeping commits committable
 
-Small, logical commits that build and pass tests (`npm test` / `pnpm test`) on their own.
+Small, logical commits that build and pass checks (`npm run typecheck`, `npm test`, `npm run build`) on their own.
 Never commit secrets, `.env` files, `dist/`, or `node_modules/`.
-See [docs/TESTING.md](./docs/TESTING.md) for the test suites, CI workflow, and dist secret scan.
+See [docs/TESTING.md](./docs/TESTING.md) for the test suites, CI workflow, and `dist/` secret scan.
