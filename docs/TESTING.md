@@ -45,6 +45,37 @@ All 6 modules in `supabase/functions/_shared/` run directly under **Vitest in No
 | `tests/edge/errors.test.ts` | 7 | 4 pass, 2 `it.fails`, 1 `it.todo` | `_shared/errors.ts` `ERROR_HTTP_STATUS` map, `jsonResponse`, `errorResponse` (`ApiError` + 500 redaction), `it.todo` for 401 vs 403 wrong-role lead decision, and 2 `it.fails` pins for missing CORS headers and missing `OPTIONS` preflight helper. |
 | `tests/edge/scan.test.ts` | 10 | 7 pass, 3 `it.fails` | `_shared/supabase.ts` (`unwrap` + SQLSTATE `23505` `it.fails`) and `_shared/scan.ts` (`flaggedRef`, `outcomeMessage`, `callerDriver` auth/approval checks, `loadPublicKeys`, `insertFlagged`, plus `it.fails` pins for missing `Africa/Lagos` timezone and ignored frozen driver status). |
 
+### Added in Section 13 Task 3 — pgTAP Database Suites (`supabase/tests/`, AUTHORED, UNEXECUTED)
+
+> **STATUS: AUTHORED, UNEXECUTED (Verified on disk; Unverified at runtime).** Written statically against the 15 committed SQL migrations without database access. First live execution against Postgres 17 may require fixture/syntax adjustments (e.g. GoTrue `auth.users` column defaults).
+
+| File | Assertions (`plan(n)`) | TODO Pins | Target Invariants |
+|---|---:|---:|---|
+| `supabase/tests/README.md` | — | — | Layout, helper architecture, execution options (`pg_prove` / `supabase test db`), and single-transaction limitation. |
+| `supabase/tests/helpers/pgtap_helpers.sql` | — | — | Guarded `create extension if not exists pgtap`, transaction-scoped `pg_temp` fixture seeding (deterministic UUIDs, `pgtap-*` prefix), and `anon`/`authenticated`/`service_role` JWT impersonation helpers. |
+| `supabase/tests/database/rls_matrix.test.sql` | 186 | 2 | RLS enabled on all 30 `public` tables, data-driven 30×4 SELECT matrix, 24 write-denial/owner-write checks, cross-user isolation, driver PII protection, `buses` column exposure & `notifications` column-mutation TODO pins. |
+| `supabase/tests/database/grants_and_definer.test.sql` | 25 | 3 | All 7 service-role-only RPCs revoked from `anon`/`authenticated` & granted to `service_role`; all `SECURITY DEFINER` functions pin `search_path`; `public.notify` and `create_payment_intent` grant TODO pins. |
+| `supabase/tests/database/freeze_policy.test.sql` | 13 | 4 | Locked freeze/unfreeze policy: blocks top-up, bundle, issue, attach, gifting, and driver redeem; forbids rider self-unfreeze & balance minting via `freeze_account`; verifies audited admin unfreeze. |
+| `supabase/tests/database/payments_exactly_once.test.sql` | 13 | 0 | Sequential `settle_payment` exactly-once credit & terminal failed state, `wallets` non-negative CHECK constraints, `purchase_bundle` server-side pricing & idempotency replay, wallet-vs-ledger sum consistency. |
+| `supabase/tests/database/tickets_redemption.test.sql` | 14 | 3 | `issue_ticket_signed` single debit & idempotent replay, `redeem_ticket` single redemption + duplicate flagging + `client_scan_id` replay + lazy expiry, `scans.result` CHECK / online-offline scope / frozen-driver TODO pins. |
+| `supabase/tests/database/auth_otp.test.sql` | 11 | 0 | OTP 6-digit creation, valid verify, single-use consumption, 5-attempt lockout, 5-minute TTL expiry, 3/hour per-identifier rate limit, single-use password-reset grants. |
+| `supabase/tests/database/admin_aggregates.test.sql` | 22 | 4 | Admin RPC rejection of rider/driver callers, `admin_actions` audit rows on all 6 mutating admin RPCs, `directory_search` minimal DTO, plus TODO pins for `admin_demand` peak double-count, `rides_summary` cap, `directory_search` LIKE escape, and `driver_apply` PII leak. |
+| `supabase/tests/database/catalog_misc.test.sql` | 5 | 1 | `admin_publish_fare_rule` atomic `fare_config.base_ticket` update for `'Base ticket'` only, plus `idempotency_keys` PK (`user_id, operation, key`) TODO pin. |
+
+**Total authored pgTAP assertions:** **289** across 8 files (**17** `todo_start`/`todo_end` known-defect pins).
+
+#### Locked Freeze / Unfreeze Policy (Verified from `BACKEND_HANDOVER.md §1 #7 & §2`)
+
+> *"Frozen accounts cannot board, gift, or spend. Freeze blocks sign-in, wallet ops and boarding; unfreeze is an admin/support operation after identity verification."*
+
+Accordingly, `freeze_policy.test.sql` asserts that **unfreeze is admin/support-only** (riders can never call `unfreeze_account()` on themselves or others) and that **user-callable freeze must never mint or adjust wallet balance**, wrapping current SQL violations as pgTAP TODOs pending Task 4.
+
+#### How to Execute pgTAP Suites (Unverified — Not Yet Executed)
+
+- **Hosted dev (matches `BACKEND_PLAN.md §4` hosted-only rule):** Requires (1) Olly's confirmation that dev (`bbbiwdawiojuujqqpzhp`) is safe, (2) `pgtap` extension installed on dev, (3) `pg_prove` / `psql`, and (4) `SUPABASE_DB_URL` env var pointing to dev (**never** prod `qdzpqokfczgpztvqnqzg`). Command: `pg_prove -d "$SUPABASE_DB_URL" supabase/tests/database/*.test.sql`.
+- **Local Docker stack (optional developer-only alternative):** Requires Docker + Supabase CLI (`supabase start` then `supabase test db`).
+- **Single-transaction concurrency limitation (Verified):** Every `*.test.sql` runs inside a single `begin; ... rollback;` transaction, so pgTAP cannot test two-session races (`settle_payment` + webhook race, concurrent `redeem_ticket` scans, `otp_verify` missing `FOR UPDATE` race, or `redeem_ticket` `client_scan_id` replay race). Those remain in the live-DB Vitest concurrency suite below.
+
 ---
 
 ## 2. Coverage & Target Invariants
@@ -147,6 +178,29 @@ Remove-Item Env:VITE_API_MODE, Env:VITE_SUPABASE_URL, Env:VITE_SUPABASE_ANON_KEY
 | `tests/edge/scan.test.ts` — `formats already-used timestamp explicitly in Africa/Lagos timezone` | `it.fails` | `outcomeMessage` omits `timeZone: 'Africa/Lagos'` in `toLocaleTimeString`, rendering UTC on Edge runtime (`BACKEND_PLAN §2.2 #14`). | `supabase/functions/_shared/scan.ts:101-106` | Task 5 (Edge hardening) |
 | `tests/edge/scan.test.ts` — `callerDriver rejects a frozen approved driver with FROZEN` | `it.fails` | `callerDriver` neither selects nor checks `drivers.status === 'frozen'` (`BACKEND_PLAN §6.3, §8.1`). | `supabase/functions/_shared/scan.ts:26-36` | Task 5 (Edge hardening) |
 
+### pgTAP Known-Defect Pins (`todo_start` / `todo_end`, AUTHORED, UNEXECUTED)
+
+**Verified against SQL migrations** — Each defect below was confirmed directly in `supabase/migrations/*.sql` and wrapped in pgTAP `todo_start(...)`/`todo_end()` pending a corrective additive migration in **Task 4 (needs Olly)**:
+
+| pgTAP File & Assertion | Confirmed SQL Defect | Migration File:Line | Fix Owner |
+|---|---|---|---|
+| `rls_matrix.test.sql` — `rider A must not read driver_id or shift from public.buses` | `buses_read` grants `SELECT TO authenticated USING (true)` on all columns, exposing `driver_id` and `shift` to riders. | `20261210143000_initial_schema.sql:526-527` | Task 4 (needs Olly) |
+| `rls_matrix.test.sql` — `rider must not be able to mutate title/body/url on public.notifications` | `notifications_update_own` allows updating any column on own notifications, not just `read`. | `20261210143000_initial_schema.sql:583-586` | Task 4 (needs Olly) |
+| `grants_and_definer.test.sql` — `anon` & `authenticated` cannot EXECUTE `public.notify` (2 assertions) | `SECURITY DEFINER public.notify(...)` lacks `REVOKE ALL FROM PUBLIC`. | `20261210143000_initial_schema.sql:47-75` | Task 4 (needs Olly) |
+| `grants_and_definer.test.sql` — `authenticated` cannot EXECUTE `create_payment_intent` | Granted directly to `authenticated` with client-supplied `p_gateway_reference` & `p_authorization_url`. | `20261210152000_payments.sql:8-49` | Task 4 (needs Olly) |
+| `freeze_policy.test.sql` — `attach_credential must block frozen rider` | `attach_credential` does not check `riders.status = 'frozen'`. | `20261210152500_tickets.sql:162-204` | Task 4 (needs Olly) |
+| `freeze_policy.test.sql` — `frozen driver must not be allowed to redeem a ticket` | `redeem_ticket` checks `verification <> 'approved'` but never checks `drivers.status = 'frozen'`. | `20261210153000_scans.sql:48-54` | Task 4 (needs Olly) |
+| `freeze_policy.test.sql` — `authenticated riders must NOT have EXECUTE privilege on public.unfreeze_account()` | `unfreeze_account()` is granted to `authenticated`, enabling self-unfreeze and admin-freeze bypass. | `20261210144000_auth.sql:162-182` | Task 4 (needs Olly) |
+| `freeze_policy.test.sql` — `freeze_account called by a rider must never increase wallet balance` | `freeze_account(p_adjustment, ...)` is granted to `authenticated` and adds arbitrary positive `p_adjustment` to `wallets.balance`. | `20261210144000_auth.sql:119-160` | Task 4 (needs Olly) |
+| `tickets_redemption.test.sql` — `redeem_ticket on gifted ticket returns controlled outcome=rejected...` | Inserts `result = 'rejected'` into `public.scans`, crashing with SQLSTATE `23514` (`scans_result_check` omits `'rejected'`). | `20261210153000_scans.sql:114-118` & `20261210143000_initial_schema.sql:332-334` | Task 4 (needs Olly) |
+| `tickets_redemption.test.sql` — `redeem_ticket with p_offline=true must reject an online-scope credential` | `redeem_ticket` redeems `state='active'` tickets even when `p_offline = true` (`BACKEND_PLAN §2.2 #10`). | `20261210153000_scans.sql:137-144` | Task 4 (needs Olly) |
+| `tickets_redemption.test.sql` — `redeem_ticket must reject a frozen driver` | `redeem_ticket` ignores `drivers.status = 'frozen'`. | `20261210153000_scans.sql:48-54` | Task 4 (needs Olly) |
+| `admin_aggregates.test.sql` — `admin_demand peakShare must never exceed 100%` | Inner subquery joins `(gs, gs+1)` then outer window sums `current row and 1 following`, double-counting hour `h+1` (up to 200%). | `20261210155500_fix_admin_aggregates.sql:78-94` | Task 4 (needs Olly) |
+| `admin_aggregates.test.sql` — `rides_summary caps or rejects oversized p_days (<= 366 days)` | `greatest(coalesce(p_days, 7), 1)` has no upper bound on `generate_series`. | `20261210154500_fix_rides_summary.sql:9` | Task 4 (needs Olly) |
+| `admin_aggregates.test.sql` — `directory_search escapes SQL LIKE wildcards so %% does not dump arbitrary riders` | Raw `v_q` interpolated into `LIKE '%' \|\| v_q \|\| '%'` without escaping `%` or `_`. | `20261210154000_gifts_support.sql:194-197` | Task 4 (needs Olly) |
+| `admin_aggregates.test.sql` — `driver_apply must not return existing pending applicant full_name to anonymous callers` | Returns full `to_jsonb(v_app)` (including `full_name`, `driver_id`, `notes`) to anonymous callers querying an existing pending phone. | `20261210153000_scans.sql:207-213` | Task 4 (needs Olly) |
+| `catalog_misc.test.sql` — `idempotency_keys stores separate entries per (user_id, operation, key)...` | PK is `(user_id, key)` instead of `(user_id, operation, key)`; `ON CONFLICT (user_id, key) DO NOTHING` silently drops second operation's replay entry. | `20261210143000_initial_schema.sql:434` & `20261210154000_gifts_support.sql:147` | Task 4 (needs Olly) |
+
 ---
 
 ## 5. Outstanding Tests (Not Yet Runnable Locally)
@@ -155,8 +209,8 @@ Remove-Item Env:VITE_API_MODE, Env:VITE_SUPABASE_URL, Env:VITE_SUPABASE_ANON_KEY
 
 | Outstanding Test | Why It Matters (Invariant / Risk) | What It Needs | Current Status |
 |---|---|---|---|
-| **pgTAP RPC invariants** (`settle_payment`, `purchase_bundle`, `issue_ticket_signed`, `redeem_ticket`, `send_gift`, `freeze_account`, `otp_*`, `admin_*`) | Proves DB-layer financial, single-redemption, and privilege invariants directly in Postgres transactions (catches SQL bugs like `freeze_account` adjustment & `redeem_ticket` CHECK crash). | Hosted dev DB access (`SUPABASE_DB_URL`), `pgtap` extension enabled on dev project, `pg_prove`/`psql` in CI (or Docker for local stack, which `BACKEND_PLAN §4` excludes), Olly's confirmation dev is safe. | Missing |
-| **pgTAP RLS policy matrix (30 tables × 4 roles)** | Proves deny-by-default isolation across `anon`, `authenticated` (owner), `authenticated` (other user), and `admin` (`BACKEND_PLAN §13, §14, §18 #7`). | Same as pgTAP RPC invariants above. | Missing |
+| **pgTAP RPC invariants** (`settle_payment`, `purchase_bundle`, `issue_ticket_signed`, `redeem_ticket`, `send_gift`, `freeze_account`, `otp_*`, `admin_*`) | Proves DB-layer financial, single-redemption, and privilege invariants directly in Postgres transactions (catches SQL bugs like `freeze_account` adjustment & `redeem_ticket` CHECK crash). | Hosted dev DB access (`SUPABASE_DB_URL`), `pgtap` extension enabled on dev project, `pg_prove`/`psql` in CI (or Docker for local stack, which `BACKEND_PLAN §4` excludes), Olly's confirmation dev is safe. | **Authored, unexecuted** (`supabase/tests/database/*.test.sql`) |
+| **pgTAP RLS policy matrix (30 tables × 4 roles)** | Proves deny-by-default isolation across `anon`, `authenticated` (owner), `authenticated` (other user), and `admin` (`BACKEND_PLAN §13, §14, §18 #7`). | Same as pgTAP RPC invariants above. | **Authored, unexecuted** (`supabase/tests/database/rls_matrix.test.sql`) |
 | **Real Postgres concurrency tests** (`Promise.all` ×2 confirms, confirm + webhook race, ×2 scans, `otp_verify` race, `redeem_ticket` replay race) | Mock JS is single-threaded; only real multi-connection Postgres tests prove `FOR UPDATE` locks and conditional `UPDATE ... WHERE status='pending'` hold under real races. | Hosted dev project (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` for webhook/setup), deployed Edge Functions, Olly's confirmation dev is safe. | Missing |
 | **Authz matrix against real RLS & RPC grants** | Verifies cross-user reads return empty/404, rider→admin RPC fails with `UNAUTHORIZED`, unapproved/frozen driver scan fails, frozen rider writes fail, and `authenticated` cannot call `settle_payment` or `public.notify()`. | Hosted dev project + test credentials + CI secrets. | Missing |
 | **Inline Edge Function logic (`supabase/functions/*/index.ts`)** — `novac-webhook` status mapping (`includes('success')` matching `'unsuccessful'`) & non-atomic `webhook_events` insert (`:52-89`); `scan-verify` stale expired QR path (`:32-48`); `scan-sync` missing `scope: 'offline'` check, `[iat, exp]` window, `Date.toISOString()` crash (`:60-118`); `otp` single-provider dual-channel bug, missing prod guard on `OTP_DEV_RETURN_CODE`, missing IP pass-through, email hyphen stripping (`:54-117,149-162`); `payments` missing amount range check before `adapter.initiate()` (`:170-175`); `issue-credential` `lagosDayEndMs` & `refresh` missing frozen check (`:122-128,193-233`); `driver-provision` phone normalization, compensating `deleteUser`, `ban_duration: '0h'` (`:29-31,117-137,148`); `keys-current` ascending vs descending sort (`:23,31`); `push-subscribe` SSRF & `push-dispatch` outbox claim/retry (`:56-159`) | All of this business logic is inline inside `Deno.serve(...)` handlers and cannot be unit-tested without refactoring/extracting handler helpers. | **Needs extraction seam, scheduled in Task 5** (do not refactor during Task 2). | Missing (needs extraction seam in Task 5) |
